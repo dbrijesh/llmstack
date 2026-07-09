@@ -1,0 +1,174 @@
+{# GENERATED FILE — do not edit by hand. Edit stack.yaml and run `./llmstack render`. #}
+worker_processes auto;
+events { worker_connections 1024; }
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    sendfile      on;
+    keepalive_timeout 65;
+
+    limit_req_zone $binary_remote_addr zone=edge:10m rate={{ cfg.security.edge_rate_limit_rps }}r/s;
+    limit_req_status 429;
+    client_max_body_size 64m;
+
+    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                     '$status $body_bytes_sent "$http_referer" '
+                     '"$http_user_agent" rt=$request_time';
+    access_log /dev/stdout main;
+    error_log  /dev/stderr warn;
+
+    # nginx_exporter scrapes this over plain HTTP on the internal network only.
+    server {
+        listen 8080;
+        location /stub_status {
+            stub_status on;
+            access_log off;
+        }
+    }
+
+{% macro locations() %}
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+{% if cfg.stack.tls.mode != "off" %}
+        add_header Strict-Transport-Security "max-age=63072000" always;
+{% endif %}
+
+        limit_req zone=edge burst={{ cfg.security.edge_rate_limit_rps * 3 }} nodelay;
+
+{% if cfg.security.ip_allowlist %}
+        # IP allowlist (stack.yaml: security.ip_allowlist)
+{% for cidr in cfg.security.ip_allowlist %}
+        allow {{ cidr }};
+{% endfor %}
+        deny all;
+{% endif %}
+
+        location /healthz {
+            return 200 "ok\n";
+            add_header Content-Type text/plain;
+        }
+
+        # LAYER 2 — API Gateway (LiteLLM). Streaming-safe: buffering off, long timeouts.
+        location /v1/ {
+            proxy_pass http://litellm:4000/v1/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Connection "";
+            proxy_buffering off;
+            proxy_cache off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+            chunked_transfer_encoding on;
+        }
+
+{% if cfg.observability.grafana %}
+        # LAYER 3 — Observability (Grafana). GF_SERVER_SERVE_FROM_SUB_PATH=true on
+        # the grafana service matches this prefix.
+        location /grafana/ {
+{% if cfg.security.grafana_basic_auth %}
+            auth_basic "llm-stack";
+            auth_basic_user_file /etc/nginx/htpasswd/grafana;
+{% endif %}
+            proxy_pass http://grafana:3000/grafana/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+        }
+
+{% endif %}
+{% if cfg.ui.open_webui.enabled %}
+        # LAYER 4 — Open WebUI (root path)
+        location / {
+            proxy_pass http://open-webui:8080/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_buffering off;
+            proxy_read_timeout 3600s;
+        }
+{% else %}
+        location / {
+            return 404;
+        }
+{% endif %}
+{% endmacro %}
+
+{% if cfg.stack.tls.mode != "off" %}
+    # ACME HTTP-01 challenge + redirect to HTTPS.
+    server {
+        listen {{ cfg.stack.http_port }} default_server;
+        server_name {{ cfg.stack.domain }};
+
+        location /.well-known/acme-challenge/ {
+            root /var/www/acme-challenge;
+        }
+        location / {
+            return 301 https://$host$request_uri;
+        }
+    }
+
+    server {
+        listen {{ cfg.stack.https_port }} ssl default_server;
+        server_name {{ cfg.stack.domain }};
+
+        ssl_certificate     /etc/nginx/certs/fullchain.pem;
+        ssl_certificate_key /etc/nginx/certs/privkey.pem;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         HIGH:!aNULL:!MD5;
+        ssl_session_cache   shared:SSL:10m;
+
+{{ locations() }}
+    }
+
+    # LiteLLM's admin UI is a prebuilt Next.js app that assumes it owns the
+    # whole origin (hardcoded absolute paths like /auth, /ui, /sso/...) — it
+    # can't be cleanly reverse-proxied under a subpath of the main site, so it
+    # gets its own port instead, proxied unprefixed straight to the container.
+    server {
+        listen 8443 ssl;
+        server_name {{ cfg.stack.domain }};
+
+        ssl_certificate     /etc/nginx/certs/fullchain.pem;
+        ssl_certificate_key /etc/nginx/certs/privkey.pem;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         HIGH:!aNULL:!MD5;
+        ssl_session_cache   shared:SSL:10m;
+
+        location / {
+            proxy_pass http://litellm:4000;
+            proxy_http_version 1.1;
+            # $http_host (not $host) so litellm's own redirects (e.g. /ui -> /ui/)
+            # preserve the :8443 port instead of bouncing to the default vhost.
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            # litellm doesn't trust X-Forwarded-Proto, so its own redirects
+            # (trailing-slash, /auth, ...) come back as http:// — rewrite to https.
+            proxy_redirect http:// https://;
+        }
+    }
+{% else %}
+    # TLS disabled (stack.yaml: stack.tls.mode: off) — plaintext HTTP only.
+    # Only appropriate behind another TLS-terminating load balancer.
+    server {
+        listen {{ cfg.stack.http_port }} default_server;
+        server_name {{ cfg.stack.domain }};
+
+{{ locations() }}
+    }
+{% endif %}
+}

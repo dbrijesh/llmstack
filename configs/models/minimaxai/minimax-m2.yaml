@@ -1,0 +1,47 @@
+# MiniMax-M2 — newer, smaller/more-efficient MoE model from MiniMax
+# (successor line to M1), positioned for agentic/coding workloads at lower
+# serving cost than M1. Publicly reported as roughly ~230B total /
+# ~10B active params, but figures below are best-effort estimates from
+# public reporting, not a verified config.json read — confirm against the
+# actual model card before provisioning hardware.
+family: minimax
+display_name: MiniMax-M2
+hf_repo: MiniMaxAI/MiniMax-M2
+served_model_name: minimax-m2
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 4
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: true
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # bf16 weights: ~230B total params (best-effort figure, see header
+  # comment) * 2 bytes ~= 460GB, split across tensor_parallel_size GPUs
+  # (~115GB/GPU at TP=4 — exceeds a single 80GB card, so TP=4 alone is not
+  # enough headroom; see notes).
+  weights_gb: 460
+  notes: >
+    HONEST ASSESSMENT: smaller than M1/DeepSeek-V3/Kimi-K2 but still a
+    large multi-GPU model, not a single-card deploy. At ~460GB bf16 weights
+    and 115GB/GPU at TP=4, this actually requires TP=8 (80GB cards) or
+    TP=4 on 141GB-class cards (H200) to leave any KV cache headroom — the
+    tensor_parallel_size above is a floor, not a comfortable operating
+    point; consider TP=8 in production. An FP8 checkpoint (if published)
+    would roughly halve the footprint to ~230GB, making 4x80GB (TP=4)
+    realistic. Treat all figures on this page as approximate pending a
+    direct read of the published config.json (hidden_size, num_layers,
+    num_experts, expert intermediate size) — MiniMax-M2 is new enough that
+    public sizing guidance is thin. Requires trust_remote_code and a vLLM
+    build with MiniMax-M2 MoE kernel support; verify compatibility before
+    relying on this preset. See docs/SIZING.md.
+min_gpus: 4
+recommended_gpu_vram_gb: 80

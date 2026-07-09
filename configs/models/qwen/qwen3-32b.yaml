@@ -1,0 +1,30 @@
+# Qwen3-32B — dense 32B chat/reasoning model.
+family: qwen
+display_name: Qwen3-32B
+hf_repo: Qwen/Qwen3-32B
+served_model_name: qwen3-32b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 2
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 256
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: hermes
+reasoning_parser: deepseek_r1
+
+vram:
+  # bf16 weights: 32B * 2 bytes ~= 64GB, split across tensor_parallel_size GPUs
+  # (~32GB/GPU at TP=2). KV cache grows with max_model_len * max_num_seqs and
+  # is bounded by gpu_memory_utilization headroom above the weight share.
+  weights_gb: 64
+  notes: >
+    bf16 needs 2x80GB (A100/H100) or 4x40GB at TP=4. An AWQ/GPTQ 4-bit
+    preset would drop weights to ~18GB, fitting 1x24GB (with a short
+    max_model_len) or 2x24GB comfortably — see docs/SIZING.md.
+min_gpus: 2
+recommended_gpu_vram_gb: 80

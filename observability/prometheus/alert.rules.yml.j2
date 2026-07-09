@@ -1,0 +1,76 @@
+{# GENERATED FILE — do not edit by hand. Edit stack.yaml and run `./llmstack render`. #}
+{# Rules are always loaded by Prometheus; they only page anyone if
+   observability.alertmanager: true and a receiver is configured in
+   observability/prometheus/alertmanager.yml. #}
+groups:
+  - name: gpu
+    rules:
+      - alert: GPUHighTemperature
+        expr: DCGM_FI_DEV_GPU_TEMP > 85
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "GPU {{ '{{' }} $labels.gpu {{ '}}' }} temperature above 85C"
+
+      - alert: GPUMemorySaturated
+        expr: DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE) > 0.97
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "GPU {{ '{{' }} $labels.gpu {{ '}}' }} VRAM > 97% used"
+
+  - name: vllm
+    rules:
+      - alert: VLLMQueueDepthHigh
+        expr: vllm:num_requests_waiting > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "vLLM instance {{ '{{' }} $labels.instance {{ '}}' }} has > 20 requests waiting"
+
+      - alert: VLLMInstanceDown
+        expr: up{job=~"vllm-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "vLLM instance {{ '{{' }} $labels.job {{ '}}' }} is down"
+
+  - name: gateway
+    rules:
+      - alert: LiteLLMErrorRateHigh
+        expr: |
+          sum(rate(litellm_proxy_failed_requests_metric_total[5m]))
+          / sum(rate(litellm_proxy_total_requests_metric_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "LiteLLM error rate above 5% over 5m"
+
+      - alert: LiteLLMDown
+        expr: up{job="litellm"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "LiteLLM proxy is down"
+
+  - name: infra
+    rules:
+      - alert: DiskSpaceLow
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Root filesystem on {{ '{{' }} $labels.instance {{ '}}' }} has < 10% free"
+
+      - alert: ContainerOOMKilled
+        expr: increase(container_oom_events_total[10m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Container {{ '{{' }} $labels.name {{ '}}' }} was OOM-killed"
+
+      - alert: ServiceDown
+        expr: up == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "Scrape target {{ '{{' }} $labels.job {{ '}}' }}/{{ '{{' }} $labels.instance {{ '}}' }} is down"

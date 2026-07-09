@@ -1,0 +1,40 @@
+# Qwen3-Coder-30B-A3B-Instruct — MoE coding model, ~30.5B total / ~3.3B
+# active params per token. This is the deployable Qwen3-Coder size; the
+# 480B-A35B variant is multi-node "advanced" territory and intentionally
+# not presetted here (see docs/SIZING.md).
+family: qwen
+display_name: Qwen3-Coder-30B-A3B-Instruct
+hf_repo: Qwen/Qwen3-Coder-30B-A3B-Instruct
+served_model_name: qwen3-coder-30b-a3b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 65536
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+# Qwen3-Coder uses its own tool-call XML format, distinct from hermes;
+# vLLM ships a dedicated "qwen3_coder" parser for it (verify parser name
+# against your vLLM version — it was added recently and may not exist in
+# older releases, in which case fall back to tool_call_parser: hermes).
+tool_call_parser: qwen3_coder
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # bf16 weights: ALL experts must be resident even though only ~3.3B
+  # params are active per token: ~30.5B total * 2 bytes ~= 61GB. Only the
+  # active-expert compute is cheap; memory is driven by total params.
+  weights_gb: 61
+  notes: >
+    bf16 fits a single 80GB GPU (A100/H100) with headroom for KV cache at
+    this max_model_len, or 2x48GB at TP=2. Long max_model_len (this preset
+    defaults to 65536 for realistic code-context use) trades off against KV
+    cache headroom — lower it on tighter cards. FP8/AWQ quantization would
+    roughly halve the weight footprint, easing single 40-48GB deploys.
+min_gpus: 1
+recommended_gpu_vram_gb: 80

@@ -1,0 +1,29 @@
+# BAAI/bge-m3 — multilingual embedding model, used for Open WebUI RAG.
+family: baai
+display_name: BGE-M3 (embeddings)
+hf_repo: BAAI/bge-m3
+served_model_name: bge-m3
+task: embedding
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.30
+max_model_len: 8192
+max_num_seqs: 128
+enable_prefix_caching: false
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # ~568M params, bf16 weights ~1.1GB. Embedding models are cheap; can share
+  # a small GPU with a chat model if gpu_memory_utilization is tuned down.
+  weights_gb: 2
+  notes: >
+    Tiny footprint — fine to colocate on the same GPU as a chat model by
+    giving each a modest gpu_memory_utilization slice.
+min_gpus: 1
+recommended_gpu_vram_gb: 8

@@ -1,0 +1,31 @@
+# Gemma 3 4B Instruct — small multimodal-capable chat model, gated on HuggingFace.
+# Good default for single small/consumer GPUs; sibling of gemma-3-27b-it.
+family: gemma
+display_name: Gemma-3-4B-it
+hf_repo: google/gemma-3-4b-it
+served_model_name: gemma-4b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.85
+max_model_len: 32768
+max_num_seqs: 256
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # ~4.3B params, bf16 weights ~4.3B * 2 bytes ~= 9GB.
+  weights_gb: 9
+  notes: >
+    Fits a single 16GB+ GPU (T4, L4, RTX 4000-series, A10) with headroom for
+    KV cache at this max_model_len/max_num_seqs. Gated on HuggingFace —
+    accept the license and set HF_TOKEN in .env before pulling. Drop
+    quantization: awq for 8GB cards.
+min_gpus: 1
+recommended_gpu_vram_gb: 16

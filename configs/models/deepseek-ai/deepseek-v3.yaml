@@ -1,0 +1,62 @@
+# DeepSeek-V3 — 671B-total/37B-active MoE, shipped natively as an FP8
+# checkpoint. DOES NOT FIT ON ONE NODE. This preset targets a realistic
+# 2-node x 8-GPU topology (16x 80GB GPUs, e.g. H100) launched via Ray.
+# Read docs/SIZING.md's "Advanced: multi-node vLLM with Ray" section before
+# using this preset — it documents the ray start / vllm serve sequencing
+# this config assumes but cannot do on its own from a single stack.yaml
+# `models:` entry (multi-node bring-up is a deploy-time, not render-time,
+# concern).
+family: deepseek
+display_name: DeepSeek-V3
+hf_repo: deepseek-ai/DeepSeek-V3
+served_model_name: deepseek-v3
+task: chat
+dtype: bfloat16
+quantization: fp8
+tensor_parallel_size: 8
+pipeline_parallel_size: 2
+gpu_memory_utilization: 0.90
+max_model_len: 8192
+max_num_seqs: 64
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: true
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+# vLLM must run as a Ray cluster spanning both nodes for this TP=8/PP=2
+# topology — a single `docker compose up` on one host cannot start this
+# service. See docs/SIZING.md "Advanced" section for the ray start --head /
+# ray start --address sequence and the vllm serve --distributed-executor-backend
+# ray invocation this preset expects to run under.
+extra_args:
+  - "--distributed-executor-backend"
+  - "ray"
+  - "--enable-expert-parallel"
+
+vram:
+  # Native checkpoint is released pre-quantized to FP8 (block-wise), roughly
+  # 1 byte/param: 671B params * ~1.025 bytes/param (weights + fp8 scale
+  # tensors) ~= 688GB total, i.e. ~43GB/GPU spread over 16 GPUs (TP=8 x
+  # PP=2). A bf16 requantization would be ~1.3TB total and is not realistic
+  # for self-hosting.
+  weights_gb: 688
+  notes: >
+    Minimum realistic footprint is 16x80GB GPUs (2 nodes of 8x H100/A100-80GB,
+    NVLink within a node + fast RoCE/InfiniBand between nodes for the PP=2
+    hop) — this does NOT fit one node or one server chassis in any
+    configuration. TP=8 keeps the all-reduce-heavy tensor-parallel traffic
+    inside a node's NVLink domain; PP=2 splits transformer layers across the
+    two nodes and only needs point-to-point activation transfer over the
+    inter-node network, which is far more tolerant of ordinary datacenter
+    networking than TP would be. gpu_memory_utilization=0.90 leaves ~7GB/GPU
+    for KV cache at this weight split — deliberately conservative
+    max_model_len/max_num_seqs above; raise them only if you've confirmed
+    headroom with `nvidia-smi` under load. If you don't have 16x80GB GPUs,
+    do not attempt this preset — see docs/SIZING.md for smaller alternatives
+    (the R1-Distill-Qwen presets, or a hosted-API fallback for DeepSeek-V3
+    itself). Requires trust_remote_code (custom MoE modeling code) and a
+    recent vLLM build with DeepSeek-V3 MLA/MoE kernel support.
+min_gpus: 16
+recommended_gpu_vram_gb: 80

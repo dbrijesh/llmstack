@@ -1,0 +1,372 @@
+{# GENERATED FILE — do not edit by hand. Edit stack.yaml and run `./llmstack render`. #}
+{# All relative paths below are resolved relative to the repo root: the CLI always
+   invokes `docker compose --project-directory <repo root> -f generated/docker-compose.yaml`. #}
+name: {{ cfg.stack.name }}
+
+networks:
+  llmstack:
+    driver: bridge
+
+services:
+  # ===========================================================================
+  # LAYER 1 — INFERENCE
+  # ===========================================================================
+{% for m in models %}
+  {{ m.service_name }}:
+    image: ${VLLM_IMAGE}
+    container_name: {{ cfg.stack.name }}-{{ m.service_name }}
+    restart: unless-stopped
+    profiles: ["inference"]
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
+      - HF_HUB_ENABLE_HF_TRANSFER=1
+      # These GPUs are already scoped to physical devices {{ m.gpus }} via device_ids
+      # below; the nvidia runtime renumbers them 0..N-1 inside the container, so
+      # CUDA_VISIBLE_DEVICES here must be container-local indices, not host ones.
+      - CUDA_VISIBLE_DEVICES={{ m.cuda_visible_devices }}
+    volumes:
+      - ${MODELS_DIR:-./data/models}:/root/.cache/huggingface
+{% if m.chat_template_file %}
+      - ./configs/chat_templates/{{ m.chat_template_file }}:/templates/{{ m.chat_template_file }}:ro
+{% endif %}
+    command: {{ m.command | tojson }}
+    shm_size: "2gb"
+    ipc: host
+{% if m.gpu_count > 0 %}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: {{ m.gpus | map('string') | list | tojson }}
+              capabilities: ["gpu"]
+{% endif %}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: {{ m.start_period_s }}s
+    networks: [llmstack]
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "3" }
+
+{% endfor %}
+{% if cfg.ollama.enabled %}
+  ollama:
+    image: ${OLLAMA_IMAGE}
+    container_name: {{ cfg.stack.name }}-ollama
+    restart: unless-stopped
+    profiles: ["inference"]
+    volumes:
+      - ${OLLAMA_DIR:-./data/ollama}:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: ["gpu"]
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks: [llmstack]
+
+{% endif %}
+  # ===========================================================================
+  # LAYER 2 — API GATEWAY
+  # ===========================================================================
+  postgres:
+    image: ${POSTGRES_IMAGE}
+    container_name: {{ cfg.stack.name }}-postgres
+    restart: unless-stopped
+    profiles: ["gateway"]
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [llmstack]
+
+  redis:
+    image: ${REDIS_IMAGE}
+    container_name: {{ cfg.stack.name }}-redis
+    restart: unless-stopped
+    profiles: ["gateway"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [llmstack]
+
+  litellm:
+    image: ${LITELLM_IMAGE}
+    container_name: {{ cfg.stack.name }}-litellm
+    restart: unless-stopped
+    profiles: ["gateway"]
+    depends_on:
+{% for m in models %}
+      {{ m.service_name }}:
+        condition: service_healthy
+{% endfor %}
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - LITELLM_SALT_KEY=${LITELLM_SALT_KEY}
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - STORE_MODEL_IN_DB=True
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "2"]
+    volumes:
+      - ./generated/litellm-config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/health/liveliness || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+    networks: [llmstack]
+
+  nginx:
+    image: ${NGINX_IMAGE}
+    container_name: {{ cfg.stack.name }}-nginx
+    restart: unless-stopped
+    profiles: ["gateway"]
+    depends_on:
+      litellm:
+        condition: service_healthy
+    ports:
+      - "{{ cfg.stack.http_port }}:80"
+      - "{{ cfg.stack.https_port }}:443"
+      - "8443:8443"   # LiteLLM admin UI (needs the whole origin — see nginx.conf.j2)
+    volumes:
+      - ./generated/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./data/nginx/certs:/etc/nginx/certs:ro
+      - ./data/nginx/htpasswd:/etc/nginx/htpasswd:ro
+      - ./data/nginx/acme-challenge:/var/www/acme-challenge
+    healthcheck:
+      test: ["CMD-SHELL", "curl -skf https://localhost/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [llmstack]
+
+  # ===========================================================================
+  # LAYER 3 — OBSERVABILITY
+  # ===========================================================================
+  prometheus:
+    image: ${PROMETHEUS_IMAGE}
+    container_name: {{ cfg.stack.name }}-prometheus
+    restart: unless-stopped
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    volumes:
+      - ./generated/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./generated/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+      - ./data/prometheus:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [llmstack]
+
+  node-exporter:
+    image: ${NODE_EXPORTER_IMAGE}
+    container_name: {{ cfg.stack.name }}-node-exporter
+    restart: unless-stopped
+    profiles: ["observability"]
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    networks: [llmstack]
+
+  dcgm-exporter:
+    image: ${DCGM_EXPORTER_IMAGE}
+    container_name: {{ cfg.stack.name }}-dcgm-exporter
+    restart: unless-stopped
+    profiles: ["observability"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: ["gpu"]
+    networks: [llmstack]
+
+  cadvisor:
+    image: ${CADVISOR_IMAGE}
+    container_name: {{ cfg.stack.name }}-cadvisor
+    restart: unless-stopped
+    profiles: ["observability"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    networks: [llmstack]
+
+  nginx-exporter:
+    image: ${NGINX_EXPORTER_IMAGE}
+    container_name: {{ cfg.stack.name }}-nginx-exporter
+    restart: unless-stopped
+    profiles: ["observability"]
+    command: ["--nginx.scrape-uri=http://nginx:8080/stub_status"]
+    depends_on: [nginx]
+    networks: [llmstack]
+
+  postgres-exporter:
+    image: ${POSTGRES_EXPORTER_IMAGE}
+    container_name: {{ cfg.stack.name }}-postgres-exporter
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    depends_on: [postgres]
+    networks: [llmstack]
+
+{% if cfg.observability.grafana %}
+  grafana:
+    image: ${GRAFANA_IMAGE}
+    container_name: {{ cfg.stack.name }}-grafana
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+      - GF_SERVER_ROOT_URL=%(protocol)s://%(domain)s/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./data/grafana:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [llmstack]
+
+{% endif %}
+{% if cfg.observability.alertmanager %}
+  alertmanager:
+    image: ${ALERTMANAGER_IMAGE}
+    container_name: {{ cfg.stack.name }}-alertmanager
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      - ALERTMANAGER_SLACK_WEBHOOK_URL=${ALERTMANAGER_SLACK_WEBHOOK_URL}
+      - ALERTMANAGER_EMAIL_TO=${ALERTMANAGER_EMAIL_TO}
+    volumes:
+      - ./observability/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./data/alertmanager:/alertmanager
+    networks: [llmstack]
+
+{% endif %}
+{% if cfg.observability.loki %}
+  loki:
+    image: ${LOKI_IMAGE}
+    container_name: {{ cfg.stack.name }}-loki
+    restart: unless-stopped
+    profiles: ["observability"]
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    volumes:
+      - ./observability/prometheus/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - ./data/loki:/loki
+    networks: [llmstack]
+
+  promtail:
+    image: ${PROMTAIL_IMAGE}
+    container_name: {{ cfg.stack.name }}-promtail
+    restart: unless-stopped
+    profiles: ["observability"]
+    command: ["-config.file=/etc/promtail/promtail-config.yml"]
+    volumes:
+      - ./observability/prometheus/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    networks: [llmstack]
+
+{% endif %}
+  # ===========================================================================
+  # LAYER 4 — ADMIN & USER UI
+  # ===========================================================================
+{% if cfg.ui.open_webui.enabled %}
+  open-webui:
+    image: ${OPEN_WEBUI_IMAGE}
+    container_name: {{ cfg.stack.name }}-open-webui
+    restart: unless-stopped
+    profiles: ["ui"]
+    environment:
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+      - OPENAI_API_BASE_URL=http://litellm:4000/v1
+      - OPENAI_API_KEY=${WEBUI_LITELLM_KEY}
+      - ENABLE_SIGNUP={{ "true" if cfg.ui.open_webui.signup else "false" }}
+      - WEBUI_AUTH=true
+      - DEFAULT_MODELS={{ default_model.served_model_name }}
+{% if embedding_model %}
+      - RAG_EMBEDDING_ENGINE=openai
+      - RAG_OPENAI_API_BASE_URL=http://litellm:4000/v1
+      - RAG_OPENAI_API_KEY=${WEBUI_LITELLM_KEY}
+      - RAG_EMBEDDING_MODEL={{ embedding_model.served_model_name }}
+{% endif %}
+{% if cfg.ui.open_webui.postgres_backed %}
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+{% endif %}
+    volumes:
+      - ./data/open-webui:/app/backend/data
+    depends_on:
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [llmstack]
+
+{% endif %}

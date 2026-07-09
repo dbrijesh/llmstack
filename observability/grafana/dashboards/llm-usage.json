@@ -1,0 +1,482 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Overview",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests / min by model",
+      "description": "Rate of proxied requests per model, from LiteLLM's Prometheus callback (litellm_requests_metric_total). Metric name is stable across the main-v1.67 line; if empty, curl http://litellm:4000/metrics and diff against this name.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqpm",
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "spanNulls": true, "pointSize": 4 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(litellm_requests_metric_total[5m])) by (model) * 60",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Error rate % (proxy-wide)",
+      "description": "litellm_proxy_failed_requests_metric_total / litellm_proxy_total_requests_metric_total, as percent. Includes upstream vLLM/Ollama errors and LiteLLM-side rejections (budget, rate limit, auth).",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 15, "spanNulls": true },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 2 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "calcs": ["mean", "max"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "100 * sum(rate(litellm_proxy_failed_requests_metric_total[5m])) / clamp_min(sum(rate(litellm_proxy_total_requests_metric_total[5m])), 1)",
+          "legendFormat": "error rate",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total requests (1h)",
+      "description": "sum(increase(litellm_proxy_total_requests_metric_total[1h]))",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": {} }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area", "textMode": "auto" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(litellm_proxy_total_requests_metric_total[1h]))",
+          "legendFormat": "requests",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active virtual keys",
+      "description": "Count of non-expired, non-blocked rows in LiteLLM_VerificationToken (Postgres).",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none", "textMode": "auto" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS active_keys FROM \"LiteLLM_VerificationToken\" WHERE (blocked IS DISTINCT FROM true) AND (expires IS NULL OR expires > NOW())",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Error rate (now)",
+      "description": "Instantaneous 5m error rate, same expression as the panel above, single value.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 9 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 2 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "auto" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "100 * sum(rate(litellm_proxy_failed_requests_metric_total[5m])) / clamp_min(sum(rate(litellm_proxy_total_requests_metric_total[5m])), 1)",
+          "legendFormat": "error rate",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Spend last 1h (all teams)",
+      "description": "SUM(spend) from LiteLLM_SpendLogs over the dashboard time range restricted to the last hour of it, via Postgres.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "currencyUSD", "decimals": 4 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none", "textMode": "auto" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT COALESCE(SUM(spend), 0) AS spend FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\")",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Tokens",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 13 },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Token throughput by model",
+      "description": "rate(litellm_total_tokens[5m]) by model — combined prompt+completion tokens/sec. LiteLLM's Prometheus integration reports this as a single counter; use the Postgres panel to the right for a prompt/completion split.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+      "fieldConfig": {
+        "defaults": { "unit": "cps", "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "spanNulls": true } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(litellm_total_tokens[5m])) by (model)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Prompt vs completion tokens by model",
+      "description": "Exact prompt/completion split from LiteLLM_SpendLogs (Postgres), bucketed by the dashboard's Postgres time macro. More precise than the Prometheus counter for accounting purposes.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 60, "stacking": { "mode": "normal" } } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "time_series",
+          "rawSql": "SELECT date_trunc('minute', \"startTime\") AS time, model, SUM(prompt_tokens) AS prompt_tokens FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY 1, model ORDER BY 1",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "time_series",
+          "rawSql": "SELECT date_trunc('minute', \"startTime\") AS time, model, SUM(completion_tokens) AS completion_tokens FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY 1, model ORDER BY 1",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Tokens & spend by key / team",
+      "description": "Aggregated from LiteLLM_SpendLogs for the selected time range. api_key is the hashed token stored by LiteLLM, not the raw secret.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 22 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT team_id AS \"Team\", api_key AS \"Key (hashed)\", \"user\" AS \"User\", COUNT(*) AS \"Requests\", SUM(prompt_tokens) AS \"Prompt Tokens\", SUM(completion_tokens) AS \"Completion Tokens\", SUM(total_tokens) AS \"Total Tokens\", SUM(spend) AS \"Spend (USD)\" FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY team_id, api_key, \"user\" ORDER BY SUM(spend) DESC LIMIT 100",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Latency",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 30 },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "API latency P50 / P95 / P99",
+      "description": "histogram_quantile over litellm_llm_api_latency_metric_bucket — end-to-end latency as measured by LiteLLM (gateway hop + upstream inference).",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 31 },
+      "fieldConfig": {
+        "defaults": { "unit": "s", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 5, "spanNulls": true } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.50, sum(rate(litellm_llm_api_latency_metric_bucket[5m])) by (le))",
+          "legendFormat": "p50",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.95, sum(rate(litellm_llm_api_latency_metric_bucket[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.99, sum(rate(litellm_llm_api_latency_metric_bucket[5m])) by (le))",
+          "legendFormat": "p99",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Time to first token — P95 (all models)",
+      "description": "TTFT is emitted by vLLM (vllm:time_to_first_token_seconds), not by LiteLLM, so this aggregates across every vllm-* scrape target. Use the vLLM Inference Dashboard's $model variable for a per-model breakdown. If this is empty, check that your vLLM build exposes this histogram (curl http://vllm-<id>:8000/metrics) — the bucket name has moved between 0.6 and 0.8 releases in some forks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 31 },
+      "fieldConfig": {
+        "defaults": { "unit": "s", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 5, "spanNulls": true } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.95, sum(rate(vllm:time_to_first_token_seconds_bucket[5m])) by (le, model_id))",
+          "legendFormat": "{{model_id}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "type": "row",
+      "title": "Streaming vs Non-Streaming",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 39 },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Calls by call_type (streaming proxy)",
+      "description": "LiteLLM_SpendLogs.call_type is the closest available signal for streaming vs non-streaming (values typically include acompletion / acompletion_stream style suffixes depending on LiteLLM version). There is no dedicated boolean 'stream' column in this table — verify the exact call_type values in your deployment with: SELECT DISTINCT call_type FROM \"LiteLLM_SpendLogs\"; and adjust the legend/grouping here if needed.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 40 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 60, "stacking": { "mode": "normal" } } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "time_series",
+          "rawSql": "SELECT date_trunc('minute', \"startTime\") AS time, call_type, COUNT(*) AS calls FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY 1, call_type ORDER BY 1",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "type": "row",
+      "title": "Spend",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 48 },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Spend rate by model ($/hr)",
+      "description": "increase(litellm_spend_metric_total[1h]) by model, from LiteLLM's Prometheus callback — fast-moving trend view. See the Postgres panels for authoritative per-team totals.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 49 },
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD", "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "spanNulls": true } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(litellm_spend_metric_total[1h])) by (model)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "bargauge",
+      "title": "Spend by team (selected range)",
+      "description": "SUM(spend) grouped by team_id from LiteLLM_SpendLogs, Postgres.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 49 },
+      "fieldConfig": { "defaults": { "unit": "currencyUSD", "decimals": 4, "min": 0 }, "overrides": [] },
+      "options": { "displayMode": "gradient", "orientation": "horizontal", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT COALESCE(team_id, 'no-team') AS \"Team\", SUM(spend) AS \"Spend\" FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY team_id ORDER BY SUM(spend) DESC LIMIT 25",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "table",
+      "title": "Spend by team — detail",
+      "description": "Same aggregation as the bar gauge, in tabular form with request counts.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 57 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT COALESCE(team_id, 'no-team') AS \"Team\", COUNT(*) AS \"Requests\", SUM(total_tokens) AS \"Total Tokens\", SUM(spend) AS \"Spend (USD)\", SUM(spend) / NULLIF(COUNT(*), 0) AS \"Avg $/req\" FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY team_id ORDER BY SUM(spend) DESC",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "type": "row",
+      "title": "Top Consumers",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 65 },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "Top API keys by spend",
+      "description": "Top 20 hashed api_key values by total spend in the selected range.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 66 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT api_key AS \"Key (hashed)\", COALESCE(team_id, 'no-team') AS \"Team\", COUNT(*) AS \"Requests\", SUM(spend) AS \"Spend (USD)\" FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY api_key, team_id ORDER BY SUM(spend) DESC LIMIT 20",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "Top teams by request volume",
+      "description": "Top 20 teams by request count in the selected range.",
+      "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 66 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres-litellm" },
+          "format": "table",
+          "rawSql": "SELECT COALESCE(team_id, 'no-team') AS \"Team\", COUNT(*) AS \"Requests\", SUM(total_tokens) AS \"Total Tokens\" FROM \"LiteLLM_SpendLogs\" WHERE $__timeFilter(\"startTime\") GROUP BY team_id ORDER BY COUNT(*) DESC LIMIT 20",
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["llm-stack"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "",
+  "title": "LLM Usage Dashboard",
+  "uid": "llm-usage",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,0 +1,28 @@
+# Gemma 3 27B Instruct — gated model, requires HF_TOKEN with accepted license.
+family: gemma
+display_name: Gemma-3-27B-it
+hf_repo: google/gemma-3-27b-it
+served_model_name: gemma-27b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 2
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 16384
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: null
+reasoning_parser: null
+
+vram:
+  # bf16 weights: 27B * 2 bytes ~= 54GB.
+  weights_gb: 54
+  notes: >
+    bf16 needs 2x40GB or 1x80GB. AWQ 4-bit brings weights to ~15GB, fitting
+    a single 24GB GPU with a reduced max_model_len. Gated on HuggingFace —
+    accept the license and set HF_TOKEN in .env before pulling.
+min_gpus: 1
+recommended_gpu_vram_gb: 80

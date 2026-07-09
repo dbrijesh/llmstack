@@ -1,0 +1,33 @@
+# DeepSeek-R1-Distill-Qwen-32B — reasoning model distilled from R1 onto a
+# Qwen2.5-32B base. Strongest of the distills; emits <think>...</think>
+# reasoning traces via the deepseek_r1 reasoning parser.
+family: deepseek
+display_name: DeepSeek-R1-Distill-Qwen-32B
+hf_repo: deepseek-ai/DeepSeek-R1-Distill-Qwen-32B
+served_model_name: deepseek-r1-distill-qwen-32b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 2
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: null
+reasoning_parser: deepseek_r1
+chat_template: null
+
+vram:
+  # bf16 weights: 32B * 2 bytes ~= 64GB, split across tensor_parallel_size
+  # GPUs (~32GB/GPU at TP=2).
+  weights_gb: 64
+  notes: >
+    bf16 needs 2x80GB (A100/H100) or 4x40GB at TP=4. Reasoning traces run
+    long before the final answer — leave generous KV cache headroom above
+    the weight share. An AWQ/GPTQ 4-bit preset would drop weights to ~18GB,
+    fitting 1x24GB (short max_model_len) or 2x24GB — see docs/SIZING.md.
+min_gpus: 2
+recommended_gpu_vram_gb: 80

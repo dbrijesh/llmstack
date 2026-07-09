@@ -1,0 +1,103 @@
+#cloud-config
+# deploy/azure/cloud-init.yaml — passed to the VM via `az vm create --custom-data`.
+# Job: confirm/install Docker + NVIDIA Container Toolkit, format+mount the
+# data disk, clone the repo. It deliberately does NOT run `./llmstack up` —
+# that needs .env/stack.yaml, which are secrets and get scp'd up by hand
+# (see provision.sh's printed next-steps). __REPO_URL__ is substituted by
+# provision.sh before this file is sent to Azure.
+#
+# microsoft-dsvm:ubuntu-hpc:2204:latest (the default image) ships the NVIDIA
+# driver, Docker and the NVIDIA Container Toolkit preinstalled, so most of
+# this script is a fast no-op confirmation. If you point AZURE_IMAGE at a
+# plain Ubuntu 22.04 image instead, the driver install branch below will
+# apt-install one, but NVIDIA driver installs generally want a reboot before
+# nvidia-smi works — rerun this script's docker/toolkit checks by hand over
+# SSH after rebooting if you go that route.
+
+write_files:
+  - path: /opt/llm-stack/bootstrap.sh
+    permissions: '0755'
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      exec > >(tee -a /var/log/llm-stack-bootstrap.log) 2>&1
+      echo "=== llm-stack bootstrap: $(date -u +%FT%TZ) ==="
+
+      REPO_URL="__REPO_URL__"
+      REPO_DIR="/opt/llm-stack/llm-stack"
+
+      # --- Docker -------------------------------------------------------------
+      if command -v docker >/dev/null 2>&1; then
+        echo "[ok] docker already present: $(docker --version)"
+      else
+        echo "[..] installing Docker Engine"
+        curl -fsSL https://get.docker.com | sh
+        usermod -aG docker "${SUDO_USER:-azureuser}" || true
+      fi
+
+      # --- NVIDIA driver + Container Toolkit -----------------------------------
+      if command -v nvidia-smi >/dev/null 2>&1; then
+        echo "[ok] nvidia-smi present: $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | head -1)"
+      else
+        echo "[..] no nvidia-smi found — installing NVIDIA driver (a reboot may be required; rerun this script after)"
+        apt-get update && apt-get install -y ubuntu-drivers-common && ubuntu-drivers autoinstall || true
+      fi
+
+      if docker info 2>/dev/null | grep -qi nvidia; then
+        echo "[ok] NVIDIA container runtime already registered with docker"
+      else
+        echo "[..] installing NVIDIA Container Toolkit"
+        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+        curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
+          sed "s#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g" | \
+          tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        apt-get update && apt-get install -y nvidia-container-toolkit
+        nvidia-ctk runtime configure --runtime=docker
+        systemctl restart docker
+      fi
+
+      # --- data disk: format (if needed) + mount at REPO_DIR/data --------------
+      # Azure attaches the first data disk from `--data-disk-sizes-gb` at LUN 0,
+      # which is a stable path under /dev/disk/azure/scsi1/lun0.
+      DATA_DEVICE="/dev/disk/azure/scsi1/lun0"
+      for i in $(seq 1 30); do
+        [ -e "$DATA_DEVICE" ] && break
+        echo "[..] waiting for data disk to appear at $DATA_DEVICE ($i/30)"
+        sleep 2
+      done
+
+      mkdir -p "$REPO_DIR"
+
+      # --- clone (or update) the repo BEFORE mounting, so the mountpoint dir exists ---
+      if [ -d "$REPO_DIR/.git" ]; then
+        echo "[ok] repo already cloned at $REPO_DIR"
+      else
+        echo "[..] cloning $REPO_URL"
+        git clone "$REPO_URL" "$REPO_DIR"
+      fi
+      mkdir -p "$REPO_DIR/data"
+
+      if [ -e "$DATA_DEVICE" ]; then
+        if ! blkid "$DATA_DEVICE" >/dev/null 2>&1; then
+          echo "[..] formatting $DATA_DEVICE (ext4) — first boot only"
+          mkfs.ext4 -F "$DATA_DEVICE"
+        else
+          echo "[ok] $DATA_DEVICE already has a filesystem — not reformatting"
+        fi
+        if ! mountpoint -q "$REPO_DIR/data"; then
+          mount "$DATA_DEVICE" "$REPO_DIR/data"
+        fi
+        DISK_UUID="$(blkid -s UUID -o value "$DATA_DEVICE")"
+        grep -q "$DISK_UUID" /etc/fstab || echo "UUID=$DISK_UUID $REPO_DIR/data ext4 defaults,nofail 0 2" >> /etc/fstab
+      else
+        echo "[WARN] data disk never appeared at $DATA_DEVICE — models will land on the OS disk under $REPO_DIR/data instead"
+      fi
+
+      chown -R "${SUDO_USER:-azureuser}:${SUDO_USER:-azureuser}" /opt/llm-stack
+
+      echo "=== bootstrap done: $(date -u +%FT%TZ) ==="
+      echo "Next: scp .env + stack.yaml to $REPO_DIR, then ssh in and run:"
+      echo "  cd $REPO_DIR && ./llmstack preflight && ./llmstack render && ./llmstack up"
+
+runcmd:
+  - [ bash, /opt/llm-stack/bootstrap.sh ]

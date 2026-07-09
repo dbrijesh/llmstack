@@ -1,0 +1,34 @@
+# DeepSeek-R1-Distill-Qwen-14B — reasoning model distilled from R1 onto a
+# Qwen2.5-14B base. Emits <think>...</think> reasoning traces; pair with
+# reasoning_parser so the API separates thoughts from the final answer.
+family: deepseek
+display_name: DeepSeek-R1-Distill-Qwen-14B
+hf_repo: deepseek-ai/DeepSeek-R1-Distill-Qwen-14B
+served_model_name: deepseek-r1-distill-qwen-14b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: null
+reasoning_parser: deepseek_r1
+chat_template: null
+
+vram:
+  # bf16 weights: 14B * 2 bytes ~= 28GB. Reasoning traces can run long before
+  # the final answer, so budget max_num_seqs conservatively vs a non-reasoning
+  # model of the same size to leave KV cache headroom.
+  weights_gb: 28
+  notes: >
+    bf16 fits a single 40GB GPU (A100-40GB) or 48GB (A6000/L40S) with room
+    for KV cache; 24GB cards need quantization (awq/gptq ~8GB weights) and a
+    reduced max_model_len. Reasoning outputs consume many more tokens than a
+    typical chat reply — size max_num_seqs and max_model_len accordingly.
+min_gpus: 1
+recommended_gpu_vram_gb: 48

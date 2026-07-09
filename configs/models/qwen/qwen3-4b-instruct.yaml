@@ -1,0 +1,30 @@
+# Qwen3-4B-Instruct — small dense chat model, good default for CPU-poor dev boxes
+# and as the `default_model` in the sample stack.yaml.
+family: qwen
+display_name: Qwen3-4B-Instruct
+hf_repo: Qwen/Qwen3-4B-Instruct-2507
+served_model_name: qwen3-4b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.85
+max_model_len: 32768
+max_num_seqs: 256
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: hermes
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # bf16 weights: 4B params * 2 bytes ~= 8GB. KV cache at max_model_len=32768,
+  # max_num_seqs=256 is bounded by gpu_memory_utilization, not sized here.
+  weights_gb: 8
+  notes: >
+    Fits comfortably on a single 16GB+ GPU (T4, L4, RTX 4000-series, A10).
+    Use quantization: awq or fp8 to fit 8GB cards.
+min_gpus: 1
+recommended_gpu_vram_gb: 16

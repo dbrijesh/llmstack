@@ -1,0 +1,90 @@
+# =============================================================================
+# llm-stack — single source of truth.
+# Edit this file, then run: ./llmstack render && ./llmstack up
+# Never hand-edit anything under generated/ — it is regenerated from this file.
+# =============================================================================
+
+stack:
+  name: llm-stack
+  domain: llm.internal.example.com   # DNS name or bare IP clients will hit
+  tls:
+    mode: self-signed                # self-signed | letsencrypt | byo | off
+    email: null                      # required if mode: letsencrypt
+    cert_path: null                  # required if mode: byo (path to fullchain.pem)
+    key_path: null                   # required if mode: byo (path to privkey.pem)
+  http_port: 80
+  https_port: 443
+
+hardware:
+  gpus: auto                         # auto (detect via nvidia-smi) | explicit int, e.g. 4
+  gpu_memory_gb: null                # optional: VRAM per GPU, enables VRAM-over-allocation checks
+
+# -----------------------------------------------------------------------------
+# Models: one vLLM container is rendered per enabled entry.
+# `preset` points at a file under configs/models/<preset>.yaml (org/model-id form).
+# `overrides` merges on top of the preset — only set what you want to change.
+# -----------------------------------------------------------------------------
+models:
+  - id: qwen3-4b
+    preset: qwen/qwen3-4b-instruct
+    enabled: true
+    gpus: [0]
+    # T4 (compute capability 7.5) has no bfloat16 support; max_model_len trimmed
+    # to fit KV cache in the memory left after sharing the 16GB T4 with bge-m3.
+    overrides: { dtype: float16, max_model_len: 16384 }
+
+  - id: bge-m3
+    preset: baai/bge-m3
+    enabled: true
+    gpus: [0]
+    overrides: { dtype: float16 }   # T4 (compute capability 7.5) has no bfloat16 support
+
+  - id: qwen3-32b
+    preset: qwen/qwen3-32b
+    enabled: false
+    gpus: [0, 1]
+    overrides: { max_model_len: 32768, gpu_memory_utilization: 0.92 }
+
+  - id: gemma-27b
+    preset: google/gemma-3-27b-it
+    enabled: false
+    gpus: [0]
+
+gateway:
+  litellm:
+    budgets_enabled: true
+    cache: true
+    default_model: qwen3-4b           # must be the id of an enabled model
+    embedding_model: bge-m3           # used by Open WebUI RAG; must be an enabled embeddings model
+  rate_limits:
+    default_rpm: 60
+    default_tpm: 200000
+
+observability:
+  grafana: true
+  alertmanager: false
+  loki: false
+  alert_webhook_url: null            # Slack/webhook URL for Alertmanager routes
+
+ui:
+  open_webui:
+    enabled: true
+    signup: true
+    postgres_backed: false            # true reuses the stack Postgres instead of SQLite
+
+ollama:
+  enabled: false
+  models: []                          # e.g. [phi4, "llama3.2:3b"]
+
+security:
+  ip_allowlist: []                    # empty = allow all; e.g. ["10.0.0.0/8", "203.0.113.4/32"]
+  grafana_basic_auth: false           # extra basic-auth layer in front of /grafana/ at the edge
+  edge_rate_limit_rps: 50             # nginx-level requests/sec per client IP, burst-friendly
+
+deployment:
+  target: aws                         # docker-compose | azure | aws | runpod | vastai | onprem
+  cloud:
+    instance_type: g4dn.xlarge          # cheapest current-gen GPU on AWS: 1x T4 16GB, 4 vCPU, 16GB RAM
+    gpu_count: 1
+    region: us-east-1                   # must match the region the GPU quota increase was approved in
+    disk_size_gb: 50                    # qwen3-4b (8GB) + bge-m3 (2GB) weights, plenty of headroom

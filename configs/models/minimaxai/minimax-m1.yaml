@@ -1,0 +1,56 @@
+# MiniMax-M1 — hybrid-attention (Lightning Attention + softmax) MoE
+# reasoning model, ~456B total / ~45.9B active params. Long-context
+# oriented (native context window up to ~1M tokens). HuggingFace publishes
+# multiple checkpoints distinguished by max generation/"thinking budget"
+# (e.g. MiniMax-M1-40k, MiniMax-M1-80k); this preset targets the 80k
+# variant. Verify the exact repo id and config against the current model
+# card before deploying — MiniMax's release naming has changed over time.
+family: minimax
+display_name: MiniMax-M1-80k
+hf_repo: MiniMaxAI/MiniMax-M1-80k
+served_model_name: minimax-m1
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 8
+pipeline_parallel_size: 2
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 64
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: true
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+extra_args:
+  - "--distributed-executor-backend"
+  - "ray"
+  - "--enable-expert-parallel"
+
+vram:
+  # bf16 weights: ~456B total params * 2 bytes ~= 912GB. Only ~45.9B params
+  # are active per token (MoE) but all experts must be resident in VRAM.
+  # This is a best-effort estimate — MiniMax has not published as
+  # extensively-audited sizing guidance as DeepSeek; confirm against
+  # config.json (num_experts * expert size + shared/attention params)
+  # before provisioning.
+  weights_gb: 912
+  notes: >
+    HONEST ASSESSMENT: does not fit one node. bf16 needs on the order of
+    16x80GB GPUs (2+ nodes) at TP=8/PP=2, similar in shape to DeepSeek-V3.
+    An FP8 quantization (if available) would roughly halve this to ~456GB,
+    still requiring 8x80GB minimum. MiniMax-M1's native context window
+    (up to ~1M tokens) means KV cache can dominate VRAM at long sequence
+    lengths despite Lightning Attention's linear-time attention reducing
+    per-token KV cost vs standard softmax attention — the conservative
+    max_model_len/max_num_seqs above intentionally avoid that trap. Most
+    operators should prefer a hosted API or a much smaller model from this
+    catalog; treat this preset as a starting point for a dedicated
+    multi-node deployment, not a drop-in default. Requires
+    trust_remote_code and a vLLM build with MiniMax-M1 hybrid-attention/MoE
+    kernel support — check vLLM's release notes for compatibility before
+    relying on this preset.
+min_gpus: 16
+recommended_gpu_vram_gb: 80

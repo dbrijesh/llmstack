@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# llm-stack CLI. Single entrypoint for the whole platform — see docs/QUICKSTART.md.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib.sh
+source "$SCRIPT_DIR/scripts/lib.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: ./llmstack <command> [args]
+
+  validate                     Validate stack.yaml (schema + hardware + VRAM checks)
+  render                       Regenerate everything under generated/ from stack.yaml
+  up [profile|service]         Bring the stack up (all layers, or one profile/service)
+  down [service]                Stop the stack (all layers, or one service)
+  restart [service]            Restart everything, or one service
+  status                       Health matrix of all services
+  logs [service]                Tail logs (all services, or one)
+  models pull <preset-id>       Download a model's weights ahead of container start
+  models pull-ollama <model>    Pull a GGUF model into the Ollama backend
+  models list                   List presets and which are enabled
+  models rm <preset-id>         Remove a model's weights from the local cache
+  keys create --team T --budget B [--models a,b] [--rpm N] [--tpm N]
+                                Create a LiteLLM virtual key
+  test                          Smoke test: chat completion through nginx -> litellm -> vllm
+  backup [--out DIR]            Back up Postgres + Grafana + Open WebUI state
+  restore <archive.tar.gz>      Restore a backup created by `backup`
+  preflight                     Check/install host prerequisites (Ubuntu 22.04/24.04)
+
+Env: STACK_YAML=path/to/stack.yaml overrides the default ./stack.yaml
+EOF
+}
+
+cmd_validate() {
+    "$PYTHON" "$ROOT_DIR/scripts/schema.py" "$STACK_YAML"
+}
+
+cmd_render() {
+    "$PYTHON" "$ROOT_DIR/scripts/render.py" "$STACK_YAML"
+}
+
+cmd_up() {
+    load_env
+    ensure_rendered
+    "$SCRIPT_DIR/scripts/tls.sh"
+    if [ $# -eq 0 ]; then
+        # shellcheck disable=SC2046
+        compose $(active_profiles) up -d
+    elif [[ "$1" =~ ^(inference|gateway|observability|ui)$ ]]; then
+        compose --profile "$1" up -d
+    else
+        compose up -d "$1"
+    fi
+    log_info "run './llmstack status' to check health, './llmstack test' to smoke test"
+}
+
+cmd_down() {
+    load_env --optional
+    ensure_rendered
+    if [ $# -eq 0 ]; then
+        # shellcheck disable=SC2046
+        compose $(active_profiles) down
+    else
+        compose stop "$1"
+    fi
+}
+
+cmd_restart() {
+    load_env
+    ensure_rendered
+    if [ $# -eq 0 ]; then
+        # shellcheck disable=SC2046
+        compose $(active_profiles) restart
+    else
+        compose restart "$1"
+    fi
+}
+
+cmd_status() {
+    load_env --optional
+    ensure_rendered
+    compose ps --format "table {{.Name}}\t{{.Status}}\t{{.Ports}}"
+}
+
+cmd_logs() {
+    load_env --optional
+    ensure_rendered
+    compose logs -f --tail=200 "$@"
+}
+
+cmd_models() {
+    "$SCRIPT_DIR/scripts/models.sh" "$@"
+}
+
+cmd_keys() {
+    "$SCRIPT_DIR/scripts/keys.sh" "$@"
+}
+
+cmd_test() {
+    "$SCRIPT_DIR/scripts/smoke-test.sh" "$@"
+}
+
+cmd_backup() {
+    "$SCRIPT_DIR/scripts/backup.sh" backup "$@"
+}
+
+cmd_restore() {
+    "$SCRIPT_DIR/scripts/backup.sh" restore "$@"
+}
+
+cmd_preflight() {
+    "$SCRIPT_DIR/scripts/preflight.sh" "$@"
+}
+
+main() {
+    if [ $# -eq 0 ]; then usage; exit 1; fi
+    local sub="$1"; shift
+    case "$sub" in
+        validate)  cmd_validate "$@" ;;
+        render)    cmd_render "$@" ;;
+        up)        cmd_up "$@" ;;
+        down)      cmd_down "$@" ;;
+        restart)   cmd_restart "$@" ;;
+        status)    cmd_status "$@" ;;
+        logs)      cmd_logs "$@" ;;
+        models)    cmd_models "$@" ;;
+        keys)      cmd_keys "$@" ;;
+        test)      cmd_test "$@" ;;
+        backup)    cmd_backup "$@" ;;
+        restore)   cmd_restore "$@" ;;
+        preflight) cmd_preflight "$@" ;;
+        -h|--help|help) usage ;;
+        *) log_err "unknown command: $sub"; usage; exit 1 ;;
+    esac
+}
+
+main "$@"

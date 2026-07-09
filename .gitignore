@@ -1,0 +1,30 @@
+.env
+generated/*
+!generated/.gitkeep
+# All runtime state (bind-mounted into containers): model weights, Postgres,
+# Redis, Grafana, Prometheus, Alertmanager, Loki, Open WebUI, nginx certs.
+data/
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+backups/
+*.pem
+*.key
+*.crt
+.DS_Store
+
+# Cloud provisioning scripts stash resource IDs here (RunPod pod id,
+# Vast.ai instance id) so teardown.sh can find what to destroy. Local only.
+deploy/*/.state/
+
+# Office lock files (e.g. ~$llm-stack-overview.pptx)
+~$*
+
+# Local working files not meant for version control
+*.pptx
+
+# Claude Code local tool state
+.claude/

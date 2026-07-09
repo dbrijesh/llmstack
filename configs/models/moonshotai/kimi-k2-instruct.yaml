@@ -1,0 +1,64 @@
+# Kimi-K2-Instruct — Moonshot AI's flagship MoE, ~1T total / ~32B active
+# params. This is one of the largest openly-released checkpoints and DOES
+# NOT fit realistically on anything most operators will have on hand.
+# The TP/PP topology below is a plausible *minimum* multi-node shape, not a
+# recommendation — read the notes and docs/SIZING.md before using this
+# preset. For most operators, a quantized community checkpoint (e.g. a
+# GGUF build for llama.cpp/Ollama, or an INT4/FP8 community quant) or a
+# hosted-API fallback (Moonshot's own API, or an OpenAI-compatible
+# aggregator that hosts Kimi-K2) is the realistic path — not self-hosting
+# the full-precision/native-fp8 checkpoint.
+family: kimi
+display_name: Kimi-K2-Instruct
+hf_repo: moonshotai/Kimi-K2-Instruct
+served_model_name: kimi-k2-instruct
+task: chat
+dtype: bfloat16
+quantization: fp8
+tensor_parallel_size: 8
+pipeline_parallel_size: 2
+gpu_memory_utilization: 0.90
+max_model_len: 8192
+max_num_seqs: 32
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: true
+# Tool-calling support for Kimi-K2's native format depends on vLLM version;
+# set to a known parser (e.g. "hermes") only after confirming compatibility
+# with your Kimi-K2 checkpoint and vLLM release.
+tool_call_parser: null
+reasoning_parser: null
+chat_template: null
+
+# Same multi-node requirement as deepseek-v3.yaml — this cannot start from
+# a single-host `docker compose up`. See docs/SIZING.md "Advanced" section.
+extra_args:
+  - "--distributed-executor-backend"
+  - "ray"
+  - "--enable-expert-parallel"
+
+vram:
+  # Moonshot ships Kimi-K2 as a native FP8 checkpoint: ~1T params * ~1
+  # byte/param (fp8 weights + scales) ~= 1000-1050GB. A bf16
+  # requantization would be roughly double (~2TB) and is not realistic to
+  # self-host. Treat this number as an order-of-magnitude estimate, not an
+  # exact figure — confirm against the published config.json before
+  # provisioning hardware.
+  weights_gb: 1000
+  notes: >
+    HONEST ASSESSMENT: this does not fit on one GPU, one node, or most
+    organizations' entire GPU budget. Minimum realistic footprint for the
+    native FP8 checkpoint is on the order of 16x80GB GPUs (2+ nodes),
+    likely more once KV cache and activation memory are counted at any
+    useful max_model_len/max_num_seqs — the values above are deliberately
+    tiny to leave headroom. Before committing hardware, seriously consider:
+    (1) a community GGUF/INT4 quantization run under llama.cpp or Ollama,
+    which can bring effective memory down to the 300-500GB range at
+    reduced quality, still requiring several large GPUs or a big unified-
+    memory host; or (2) using Kimi-K2 via a hosted API (Moonshot's own, or
+    a third-party inference provider) and only self-hosting smaller models
+    (e.g. the Qwen3/GLM/DeepSeek-distill presets in this catalog) for
+    workloads that need to stay on-prem. Requires trust_remote_code and a
+    vLLM build with Kimi-K2 MoE/MLA kernel support.
+min_gpus: 16
+recommended_gpu_vram_gb: 80

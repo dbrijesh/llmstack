@@ -1,0 +1,64 @@
+{# GENERATED FILE — do not edit by hand. Edit stack.yaml and run `./llmstack render`. #}
+model_list:
+{% for m in models %}
+  - model_name: {{ m.id }}
+    litellm_params:
+      model: openai/{{ m.served_model_name }}
+      api_base: http://{{ m.service_name }}:8000/v1
+      api_key: "sk-local-vllm"
+      rpm: {{ cfg.gateway.rate_limits.default_rpm }}
+      tpm: {{ cfg.gateway.rate_limits.default_tpm }}
+{% endfor %}
+{% for om in ollama_models %}
+  - model_name: ollama-{{ om }}
+    litellm_params:
+      model: ollama/{{ om }}
+      api_base: http://ollama:11434
+{% endfor %}
+  # Stable aliases so clients (Open WebUI, apps) don't need to know which
+  # concrete model is "the default" — that's a stack.yaml decision, not theirs.
+  - model_name: default-chat
+    litellm_params:
+      model: openai/{{ default_model.served_model_name }}
+      api_base: http://{{ default_model.service_name }}:8000/v1
+      api_key: "sk-local-vllm"
+{% if embedding_model %}
+  - model_name: default-embedding
+    litellm_params:
+      model: openai/{{ embedding_model.served_model_name }}
+      api_base: http://{{ embedding_model.service_name }}:8000/v1
+      api_key: "sk-local-vllm"
+{% endif %}
+
+litellm_settings:
+  drop_params: true
+  set_verbose: false
+  request_timeout: 600
+  callbacks: ["prometheus"]   # exposes /metrics, scraped by observability/prometheus
+{% if cfg.gateway.litellm.cache %}
+  cache: true
+  cache_params:
+    type: redis
+    host: redis
+    port: 6379
+    password: os.environ/REDIS_PASSWORD
+    ttl: 3600
+{% endif %}
+
+router_settings:
+  routing_strategy: simple-shuffle
+  # Same-name model_list entries across replicas would load-balance/fallback
+  # automatically; add more `model_name: <id>` blocks with different
+  # api_base values (e.g. a second vLLM replica) to enable that here.
+  allowed_fails: 2
+  cooldown_time: 30
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_model_in_db: true
+  ui_access_mode: admin_only
+  disable_spend_logs: false
+{% if cfg.gateway.litellm.budgets_enabled %}
+  max_budget: null   # set per-key/team budgets via `./llmstack keys create --budget <usd>`
+{% endif %}

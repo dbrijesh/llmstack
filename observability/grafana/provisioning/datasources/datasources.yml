@@ -1,0 +1,30 @@
+# Provisioned as code — no manual "Add data source" clicking.
+# UIDs are fixed so dashboard JSON can reference them directly:
+#   prometheus -> "prometheus"   postgres -> "postgres-litellm"
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+
+  - name: Postgres (LiteLLM spend/usage)
+    uid: postgres-litellm
+    type: postgres
+    access: proxy
+    url: postgres:5432
+    user: ${POSTGRES_USER}
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD}
+    jsonData:
+      database: ${POSTGRES_DB}
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+    editable: false

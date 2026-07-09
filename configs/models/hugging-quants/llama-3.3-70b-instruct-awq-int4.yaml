@@ -1,0 +1,38 @@
+# Llama-3.3-70B-Instruct, AWQ INT4 quantized — the spec's explicit "AWQ
+# preset for 2xA100" entry. Community quantization from the hugging-quants
+# org (mirrors the pattern used for their Llama-3.1-70B AWQ builds); verify
+# the exact repo id still resolves before pulling, community quant repos
+# occasionally get renamed/reuploaded.
+family: llama
+display_name: Llama-3.3-70B-Instruct (AWQ INT4)
+hf_repo: hugging-quants/Llama-3.3-70B-Instruct-AWQ-INT4
+served_model_name: llama-3.3-70b-awq
+task: chat
+dtype: float16
+quantization: awq
+tensor_parallel_size: 2
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: llama3_json
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # AWQ INT4 weights: 70B params * ~0.5 bytes/param (4-bit) + quantization
+  # overhead (scales/zeros) ~= 40GB total, vs. ~140GB for bf16. Split across
+  # tensor_parallel_size GPUs (~20GB/GPU at TP=2).
+  weights_gb: 40
+  notes: >
+    Fits 2xA100-40GB (or 2x48GB cards) at TP=2 with room for KV cache at
+    this max_model_len — this is the point of the AWQ preset vs. a bf16
+    70B, which would need 2x80GB minimum. Quality is close to bf16 for most
+    chat/instruction-following use cases but expect some degradation on
+    precision-sensitive tasks (math, long-context reasoning) — see
+    docs/SIZING.md's quantization tradeoffs section.
+min_gpus: 2
+recommended_gpu_vram_gb: 40

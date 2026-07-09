@@ -1,0 +1,32 @@
+# Qwen3-14B — dense 14B chat/reasoning model (Qwen3 hybrid thinking mode).
+# Sibling of qwen3-4b-instruct and qwen3-32b; a good mid-size default.
+family: qwen
+display_name: Qwen3-14B
+hf_repo: Qwen/Qwen3-14B
+served_model_name: qwen3-14b
+task: chat
+dtype: bfloat16
+quantization: null
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 256
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+tool_call_parser: hermes
+reasoning_parser: deepseek_r1
+chat_template: null
+
+vram:
+  # bf16 weights: 14B * 2 bytes ~= 28GB. KV cache grows with max_model_len *
+  # max_num_seqs and is bounded by gpu_memory_utilization headroom above the
+  # weight share.
+  weights_gb: 28
+  notes: >
+    bf16 fits a single 48GB GPU (A6000/L40S) or 40GB A100 with a slightly
+    reduced max_model_len. An AWQ/GPTQ 4-bit preset would drop weights to
+    ~8GB, fitting a single 16-24GB card comfortably.
+min_gpus: 1
+recommended_gpu_vram_gb: 48
