@@ -1,0 +1,41 @@
+# Qwen3.6-27B — dense 27B chat/coding model. Official pre-quantized FP8
+# checkpoint (Qwen/Qwen3.6-27B-FP8): fine-grained per-tensor FP8 scales
+# baked in, no runtime quantization step — vLLM loads it directly.
+family: qwen
+display_name: Qwen3.6-27B (FP8)
+hf_repo: Qwen/Qwen3.6-27B-FP8
+served_model_name: qwen3.6-27b
+task: chat
+dtype: bfloat16
+quantization: fp8
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.90
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+# Verify this parser name against your vLLM version — Qwen3.6 is recent
+# enough that a dedicated parser may not exist yet, in which case fall back
+# to tool_call_parser: hermes (works for the Qwen3 family generally).
+tool_call_parser: hermes
+# Qwen3.6-27B supports an optional "thinking" mode toggled via chat
+# template, not a distinct reasoning-parser output format — left null here
+# (thinking mode off by default, matching the model's own default template).
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # FP8 weights: 27B params * 1 byte ~= 27GB (official pre-quantized
+  # checkpoint, not vLLM on-the-fly quantization).
+  weights_gb: 27
+  notes: >
+    Fits a single 48GB GPU (L40S/A6000-class) with ~15-20GB left for KV
+    cache at this max_model_len, or a 24GB card with a much shorter
+    max_model_len and no room to colocate other models. This preset assumes
+    a 48GB single-GPU box (see stack.yaml's g6e.xlarge entry) shared with
+    qwen3-4b and bge-m3 — gpu_memory_utilization values across all three
+    models on the same GPU must sum to < 1.0.
+min_gpus: 1
+recommended_gpu_vram_gb: 48

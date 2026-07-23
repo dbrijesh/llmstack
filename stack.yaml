@@ -25,19 +25,31 @@ hardware:
 # `overrides` merges on top of the preset — only set what you want to change.
 # -----------------------------------------------------------------------------
 models:
+  - id: qwen3-6-27b
+    preset: qwen/qwen3.6-27b
+    enabled: true
+    gpus: [0]
+    # Primary coding model on the 48GB L40S — gets the largest slice.
+    # 0.70 * 48GB ~= 33.6GB (27GB FP8 weights + ~6.6GB KV cache).
+    overrides: { gpu_memory_utilization: 0.70 }
+
   - id: qwen3-4b
     preset: qwen/qwen3-4b-instruct
     enabled: true
     gpus: [0]
-    # T4 (compute capability 7.5) has no bfloat16 support; max_model_len trimmed
-    # to fit KV cache in the memory left after sharing the 16GB T4 with bge-m3.
-    overrides: { dtype: float16, max_model_len: 16384 }
+    # L40S (compute capability 8.9) supports bfloat16 natively, unlike the
+    # old T4 box, so the float16 override is dropped. Small utilization
+    # slice + trimmed max_model_len: this now shares the GPU with
+    # qwen3.6-27b and bge-m3, all three must sum to < 1.0.
+    # 0.20 * 48GB ~= 9.6GB (8GB weights + ~1.6GB KV cache).
+    overrides: { max_model_len: 16384, gpu_memory_utilization: 0.20 }
 
   - id: bge-m3
     preset: baai/bge-m3
     enabled: true
     gpus: [0]
-    overrides: { dtype: float16 }   # T4 (compute capability 7.5) has no bfloat16 support
+    # 0.06 * 48GB ~= 2.9GB — plenty for this ~1.1GB embedding model.
+    overrides: { gpu_memory_utilization: 0.06 }
 
   - id: qwen3-32b
     preset: qwen/qwen3-32b
@@ -84,7 +96,7 @@ security:
 deployment:
   target: aws                         # docker-compose | azure | aws | runpod | vastai | onprem
   cloud:
-    instance_type: g4dn.xlarge          # cheapest current-gen GPU on AWS: 1x T4 16GB, 4 vCPU, 16GB RAM
+    instance_type: g6e.xlarge            # 1x L40S 48GB, 4 vCPU, 32GB RAM -- coding-capable single-GPU tier
     gpu_count: 1
     region: us-east-1                   # must match the region the GPU quota increase was approved in
-    disk_size_gb: 50                    # qwen3-4b (8GB) + bge-m3 (2GB) weights, plenty of headroom
+    disk_size_gb: 150                   # qwen3.6-27b FP8 (27GB) + qwen3-4b (8GB) + bge-m3 (2GB) weights + headroom
