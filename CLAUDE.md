@@ -1,33 +1,84 @@
 # llm-stack — operational notes
 
-Self-hosted LLM stack (vLLM + LiteLLM gateway + Open WebUI + Grafana), deployed to a
-live AWS EC2 instance. **This instance is currently running and billing** — use
-`deploy/aws/teardown.sh` when done to stop charges.
+Self-hosted LLM stack (vLLM + LiteLLM gateway + Open WebUI + Grafana).
 
-## Live deployment
+## Current status (as of 2026-07-25)
 
-- **Instance**: `g4dn.xlarge` (1x T4 16GB), region `us-east-1`, IP `18.235.60.53`
+**No AWS infra is currently running.** The `g4dn.xlarge` instance described below in
+"Previous live deployment" was torn down at some point without this doc being updated
+— confirmed via `aws ec2 describe-instances`/`describe-addresses` (profile `brijesh`,
+account `940482450403`, `us-east-1`): zero instances, zero Elastic IPs. Nothing is
+billing right now. The EC2 key pair `llm-stack-key` still exists in the account.
+
+**In-flight work — branch `awsqwen27`** (pushed to `origin`, not merged, not yet
+deployed): adds a `Qwen3.6-27B` model and retargets the deployment at a bigger
+instance. Picking back up:
+
+- New preset: `configs/models/qwen/qwen3.6-27b.yaml` — official pre-quantized
+  `Qwen/Qwen3.6-27B-FP8` checkpoint (~27GB weights, no runtime quant step needed).
+- `stack.yaml` now enables **3 models sharing GPU 0**: `qwen3-6-27b` (id can't contain
+  a dot — see gotcha below), `qwen3-4b`, `bge-m3`. `gpu_memory_utilization` was
+  re-split `0.70 / 0.20 / 0.06` to sum under 1.0 across all three (independent vLLM
+  processes, not aware of each other's allocation — `./llmstack render` warns about
+  this by design, that warning is expected, not a bug).
+- Dropped the `dtype: float16` overrides on `qwen3-4b`/`bge-m3` — those existed only
+  because the old T4 (compute capability 7.5) lacks bfloat16 support. The new target
+  GPU (L40S, compute capability 8.9) supports bf16 natively.
+- `deployment.cloud.instance_type` changed `g4dn.xlarge` → `g6e.xlarge` (1x L40S 48GB),
+  `disk_size_gb` bumped `50` → `150` for the added weight footprint.
+- `gateway.litellm.default_model` deliberately **left as `qwen3-4b`** — preserves the
+  `opencode.json` integration as-is; nothing currently points at the new model by
+  default. Point clients at it via `served_model_name: qwen3.6-27b` if you want it.
+- Validated locally: `./llmstack validate` (OK, 5 presets / 3 enabled) and
+  `./llmstack render` (OK, 3 vLLM services rendered) both pass.
+- **Not done yet**: actually running `deploy/aws/provision.sh` to launch the
+  `g6e.xlarge` box — this was paused pending explicit go-ahead, since it starts real
+  billing (~$1.86/hr on-demand, ~$1,340/mo if left running 24/7). Next step when
+  resuming: confirm the go-ahead, run `provision.sh`, then the standard
+  `scp .env stack.yaml` → SSH → `./llmstack preflight && ./llmstack render && ./llmstack up`
+  flow. Budget ~20-35 min end-to-end, dominated by the ~37GB combined model download
+  (27GB FP8 + 8GB + 2GB) from Hugging Face — not the instance boot itself. Before
+  SSHing in, double check the local `.pem` at `deploy/aws/.state/llm-stack-key.pem`
+  still matches the `llm-stack-key` pair in AWS (the pair itself survived the prior
+  teardown; only the instance/SG/EIP were destroyed).
+- A GitHub PR is not open yet — link was offered (`.../pull/new/awsqwen27`) but the
+  user hasn't asked for it to be created.
+
+## AWS access
+
 - **AWS CLI profile**: `brijesh` — always `export AWS_PROFILE=brijesh` before AWS calls.
   On git-bash/Windows, also `export MSYS_NO_PATHCONV=1` for calls with leading-slash args.
-- **SSH**: `ssh -i deploy/aws/.state/llm-stack-key.pem ubuntu@18.235.60.53`
+- **SSH** (once provisioned): `ssh -i deploy/aws/.state/llm-stack-key.pem ubuntu@<new-ip>`
 - **Teardown**: `deploy/aws/teardown.sh` — verified correct (tag-based discovery of
-  instance/SG/EIP, both EBS volumes have `DeleteOnTermination=true`).
+  instance/SG/EIP, both EBS volumes have `DeleteOnTermination=true`). Use it once done
+  with any redeploy to stop charges.
+
+## Previous live deployment (torn down, kept for reference)
+
+- **Instance**: `g4dn.xlarge` (1x T4 16GB), region `us-east-1`, IP `18.235.60.53`
+  (no longer live — IP is not stable across redeploys unless the same Elastic IP is
+  re-associated, and it wasn't retained).
 
 ## URLs
 
+Pattern only — no live instance to hit right now. Once redeployed, substitute the new
+Elastic IP for `<ip>` below (nginx/TLS layout is unchanged by the `awsqwen27` work):
+
 | Service | URL | Notes |
 |---|---|---|
-| Open WebUI | `https://18.235.60.53/` | main chat UI |
-| LiteLLM admin UI | `https://18.235.60.53:8443/ui/` | **dedicated port** — do not try `/ui` on 443, see gotcha below |
-| Grafana | `https://18.235.60.53/grafana/` | |
-| API gateway (OpenAI-compatible) | `https://18.235.60.53/v1/` | LiteLLM proxy |
-| Health check | `https://18.235.60.53/healthz` | |
+| Open WebUI | `https://<ip>/` | main chat UI |
+| LiteLLM admin UI | `https://<ip>:8443/ui/` | **dedicated port** — do not try `/ui` on 443, see gotcha below |
+| Grafana | `https://<ip>/grafana/` | |
+| API gateway (OpenAI-compatible) | `https://<ip>/v1/` | LiteLLM proxy |
+| Health check | `https://<ip>/healthz` | |
 
-TLS is self-signed (`stack.yaml: stack.tls.mode: self-signed`). The cert's SAN includes
-both `llm.internal.example.com` (placeholder domain) and the real IP `18.235.60.53` —
-it was regenerated mid-session to add the IP SAN, since clients connecting by bare IP
-need it there to pass hostname verification. A local copy for trusting from Node tools
-(e.g. `NODE_EXTRA_CA_CERTS`) lives at `E:\LLMStack\llm-stack-cert.pem`.
+TLS is self-signed (`stack.yaml: stack.tls.mode: self-signed`). The cert's SAN previously
+included both `llm.internal.example.com` (placeholder domain) and the old IP
+`18.235.60.53` — **it will need regenerating with the new Elastic IP's SAN** once
+redeployed, same reasoning as before: clients connecting by bare IP need it in the SAN
+to pass hostname verification. A local copy for trusting from Node tools (e.g.
+`NODE_EXTRA_CA_CERTS`) lives at `E:\LLMStack\llm-stack-cert.pem` — this is now stale
+too and should be refreshed after the next deploy.
 
 Credentials (master key, Grafana admin password, DB passwords, virtual LiteLLM keys)
 live in `.env` — never duplicated here. `WEBUI_LITELLM_KEY` in `.env` is the key Open
@@ -100,12 +151,28 @@ in PowerShell).
    pull in its profile-gated dependencies unless the profile is also passed; use
    `active_profiles()` from `scripts/lib.sh` rather than guessing `--profile` flags.
 
+8. `models[].id` in `stack.yaml` must be lowercase alphanumeric/dash only — no dots —
+   because it becomes a container/service name. This bit `Qwen3.6-27B`: the model id
+   is `qwen3-6-27b` while `served_model_name` (what API clients actually request) is
+   still `qwen3.6-27b`, set explicitly in the preset. `./llmstack validate` catches
+   this with a clear error if you forget.
+
+9. Colocating multiple vLLM containers on the same physical GPU (`gpus: [0]` on more
+   than one model) requires manually keeping their `gpu_memory_utilization` fractions
+   summing to < 1.0 — each is an independent process with no awareness of the others'
+   allocation. `./llmstack render` emits a warning (not an error) whenever it detects
+   more than one enabled model sharing a GPU, as a nudge to check the math; it doesn't
+   validate the sum itself.
+
 ## Not yet done / open items
 
+- **Provision `g6e.xlarge` for the `awsqwen27` branch** — config is committed/pushed,
+  validated locally, but `deploy/aws/provision.sh` hasn't been run. See "Current
+  status" above for the exact resume point.
 - Rate-limiter non-enforcement finding from earlier investigation (nginx) — documented,
   non-blocking, not revisited since.
-- Whether to fold the live-instance-only fixes above back into
+- Whether to fold the T4-era live-instance-only fixes (gotchas 2–6) back into
   `deploy/aws/user-data.sh` / `provision.sh` so a fresh deploy reproduces them
-  automatically (currently they only exist as manual patches applied to the running
-  instance's `stack.yaml`/DB — a from-scratch redeploy would need to reapply items
-  2–6 above by hand).
+  automatically — moot for the immediate `g6e.xlarge`/L40S redeploy (gotcha 6 in
+  particular was T4-VRAM-specific and doesn't apply to the new GPU), but still
+  relevant if a T4-class box gets provisioned again in the future.
