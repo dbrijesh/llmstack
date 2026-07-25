@@ -15,7 +15,11 @@ max_num_seqs: 256
 enable_prefix_caching: true
 kv_cache_dtype: auto
 trust_remote_code: false
-tool_call_parser: hermes
+# See qwen3.6-27b.yaml — hermes doesn't match Qwen3's actual XML tool-call format.
+tool_call_parser: qwen3_xml
+# Instruct-2507 is the non-thinking variant (vs. Qwen3-4B-Thinking-2507), so no
+# <think> blocks are expected by default — left null unless live testing shows
+# otherwise (verify after redeploy).
 reasoning_parser: null
 chat_template: null
 

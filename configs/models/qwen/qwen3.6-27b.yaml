@@ -16,14 +16,17 @@ max_num_seqs: 128
 enable_prefix_caching: true
 kv_cache_dtype: auto
 trust_remote_code: false
-# Verify this parser name against your vLLM version — Qwen3.6 is recent
-# enough that a dedicated parser may not exist yet, in which case fall back
-# to tool_call_parser: hermes (works for the Qwen3 family generally).
-tool_call_parser: hermes
-# Qwen3.6-27B supports an optional "thinking" mode toggled via chat
-# template, not a distinct reasoning-parser output format — left null here
-# (thinking mode off by default, matching the model's own default template).
-reasoning_parser: null
+# hermes does NOT match Qwen3.6's actual tool-call output format
+# (<function=name><parameter=x>...) — confirmed live via a real /v1/chat/completions
+# call with tools: response came back with tool_calls: null and the raw XML dumped
+# into content instead. vLLM v0.25.1 ships a dedicated qwen3_xml parser that matches
+# this exact format; confirmed present via `--help`'s --tool-call-parser choices list.
+tool_call_parser: qwen3_xml
+# Qwen3.6 emits <think>...</think> by default (thinking mode is NOT off by default,
+# contrary to the original assumption here) — confirmed live, a real response's content
+# came back with a raw, unparsed <think> block. vLLM v0.25.1 has a dedicated qwen3
+# reasoning parser (confirmed via ReasoningParserManager.get_reasoning_parser("qwen3")).
+reasoning_parser: qwen3
 chat_template: null
 
 vram:

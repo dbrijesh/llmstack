@@ -83,7 +83,7 @@ def _vllm_command(model, merged: dict) -> list[str]:
     if merged.get("reasoning_parser"):
         args += ["--reasoning-parser", str(merged["reasoning_parser"])]
     if merged.get("task") == "embedding":
-        args += ["--task", "embedding"]
+        args += ["--runner", "pooling"]
     for extra in merged.get("extra_args") or []:
         args.append(str(extra))
     return args
