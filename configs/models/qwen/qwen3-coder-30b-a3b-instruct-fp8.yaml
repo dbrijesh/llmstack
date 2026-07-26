@@ -1,0 +1,54 @@
+# Qwen3-Coder-30B-A3B-Instruct-FP8 — MoE coding model, ~30.5B total / ~3.3B
+# active params per token, official pre-quantized FP8 checkpoint (fine-grained
+# per-block scales, block_shape=128 — same quant style as qwen3.6-27b.yaml,
+# already proven working in this stack). Swapped in in place of the dense
+# qwen3.6-27b: only ~3.3B active params per token means decode throughput
+# should scale with that, not the full ~30.5B, so this should be substantially
+# faster than the dense 27B model was (~16-17 tok/s measured, see gotcha #21)
+# despite a similar/larger total weight footprint.
+family: qwen
+display_name: Qwen3-Coder-30B-A3B-Instruct (FP8)
+hf_repo: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+served_model_name: qwen3-coder-30b-a3b
+task: chat
+dtype: bfloat16
+quantization: fp8
+tensor_parallel_size: 1
+pipeline_parallel_size: 1
+gpu_memory_utilization: 0.85
+max_model_len: 32768
+max_num_seqs: 128
+enable_prefix_caching: true
+kv_cache_dtype: auto
+trust_remote_code: false
+# Distinct from both hermes and qwen3_xml (qwen3.6-27b's parser) — Qwen3-Coder
+# uses its own tool-call XML format. vLLM v0.25.1 ships a dedicated
+# qwen3_coder parser (documented alongside --enable-auto-tool-choice in vLLM's
+# tool-calling docs). NOT yet live-tested against this stack — verify with a
+# real tools-bearing request after first deploy, same as qwen3.6-27b's parser
+# fix was verified (gotcha #17). Community reports exist of qwen3_coder
+# occasionally degenerating into repeated "!" tokens on long tool-call inputs
+# on some vLLM versions — watch for this.
+tool_call_parser: qwen3_coder
+# "-Instruct" naming (like qwen3-4b-instruct.yaml) indicates non-thinking by
+# default, unlike qwen3.6-27b which emits <think> by default (gotcha #17) —
+# left null unless live testing after deploy shows otherwise.
+reasoning_parser: null
+chat_template: null
+
+vram:
+  # Official pre-quantized FP8 checkpoint: ~30.5B total params * 1 byte
+  # ~= 30.5GB (all experts resident regardless of the ~3.3B active per
+  # token -- memory is driven by total params, compute by active params).
+  weights_gb: 30.5
+  notes: >
+    Fits a single 48GB GPU (L40S/A6000-class) with room for KV cache when
+    colocated with a small embedding model (e.g. bge-m3). This preset
+    assumes a 48GB single-GPU box (see stack.yaml's g6e.xlarge entry).
+    Native context is 256K, extendable to 1M via YaRN -- max_model_len here
+    is set conservatively for single-GPU KV cache budget, not model limits;
+    gpu_memory_utilization/max_model_len/max_num_seqs above are a first
+    guess and need the same measure-and-adjust tuning pass (gotcha #13) as
+    every other model colocated on this GPU has needed.
+min_gpus: 1
+recommended_gpu_vram_gb: 48

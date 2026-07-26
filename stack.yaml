@@ -25,25 +25,27 @@ hardware:
 # `overrides` merges on top of the preset — only set what you want to change.
 # -----------------------------------------------------------------------------
 models:
-  - id: qwen3-6-27b
-    preset: qwen/qwen3.6-27b
+  - id: qwen3-coder-30b-a3b
+    preset: qwen/qwen3-coder-30b-a3b-instruct-fp8
     enabled: true
     gpus: [0]
-    # Primary coding model on the 48GB L40S — gets the largest slice.
-    # Empirically, 0.70 was NOT enough even running alone: vLLM v0.25.1's
-    # CUDA-graph memory profiling (on by default since v0.21.0) makes
-    # 0.70 equivalent to ~0.684 without it, and with max_model_len=32768
-    # non-KV footprint (27GB FP8 weights + cudagraph/activation overhead)
-    # alone measured ~31.2GB — leaving negative/zero room for KV cache.
-    # Retuned 2026-07-25 after qwen3-4b was removed, freeing ~12GB: bumped
-    # utilization 0.74 -> 0.88 and restored max_model_len to the preset
-    # default 32768 (raising max_model_len costs little extra VRAM on its
-    # own — it only raises the per-sequence length ceiling, see gotcha #6
-    # — the real cost is the non-KV footprint measured above). max_num_seqs
-    # doubled 32 -> 64 as a first attempt; still gated by Qwen3.6's hybrid
-    # Mamba/attention architecture's available Mamba cache blocks (gotcha
-    # #13) — verify against startup logs and lower if vLLM reports the
-    # block ceiling exceeded.
+    # Swapped in for qwen3-6-27b 2026-07-26: MoE (30.5B total / 3.3B active
+    # per token) vs qwen3-6-27b's dense 27B — decode throughput scales with
+    # the active-param count, not the full total, so this should be
+    # substantially faster than the dense model's measured ~16-17 tok/s
+    # (gotcha #21) despite a similar/larger total weight footprint. No
+    # Mamba-cache-block ceiling here (gotcha #13) since this is a standard
+    # MoE transformer, not Qwen3.6's hybrid Mamba/attention design. Values
+    # below are a first guess (slightly lower utilization than qwen3-6-27b's
+    # tuned 0.88, to account for this model's larger ~30.5GB FP8 weight
+    # footprint vs 27GB) — verify against startup logs and retune
+    # (gotcha #13's measure-and-adjust process) after first deploy.
+    overrides: { gpu_memory_utilization: 0.85, max_model_len: 32768, max_num_seqs: 128 }
+
+  - id: qwen3-6-27b
+    preset: qwen/qwen3.6-27b
+    enabled: false   # swapped out for qwen3-coder-30b-a3b 2026-07-26 (MoE, faster decode expected) — kept for reference/rollback
+    gpus: [0]
     overrides: { gpu_memory_utilization: 0.88, max_model_len: 32768, max_num_seqs: 64 }
 
   - id: qwen3-4b
@@ -74,7 +76,7 @@ gateway:
   litellm:
     budgets_enabled: true
     cache: true
-    default_model: qwen3-6-27b        # must be the id of an enabled model
+    default_model: qwen3-coder-30b-a3b  # must be the id of an enabled model
     embedding_model: bge-m3           # used by Open WebUI RAG; must be an enabled embeddings model
   rate_limits:
     default_rpm: 60
@@ -107,4 +109,4 @@ deployment:
     instance_type: g6e.xlarge            # 1x L40S 48GB, 4 vCPU, 32GB RAM -- coding-capable single-GPU tier
     gpu_count: 1
     region: us-east-1                   # must match the region the GPU quota increase was approved in
-    disk_size_gb: 150                   # qwen3.6-27b FP8 (27GB) + qwen3-4b (8GB) + bge-m3 (2GB) weights + headroom
+    disk_size_gb: 150                   # qwen3-coder-30b-a3b FP8 (30.5GB) + bge-m3 (2GB) weights + headroom

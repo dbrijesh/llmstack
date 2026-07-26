@@ -2,96 +2,99 @@
 
 Self-hosted LLM stack (vLLM + LiteLLM gateway + Open WebUI + Grafana).
 
-## Current status (as of 2026-07-25)
+## Current status (as of 2026-07-26)
 
-**TORN DOWN.** The `awsqwen27` branch was deployed and fully validated (see below) on
-a `g6e.xlarge` instance (1x L40S 48GB), region `us-east-1`, profile `brijesh`, then
-torn down via `deploy/aws/teardown.sh` once testing was complete, to stop billing.
-Instance ran `2026-07-25T11:16:51Z` → torn down `2026-07-25T14:4x:xxZ` (~3.4-3.5 hrs),
-approx. cost **~$6.35** at the ~$1.86/hr on-demand rate (see teardown output for the
-exact stop time). The config below reflects the final, live-validated state at the
-time of teardown — redeploying (`deploy/aws/provision.sh`) will need a new instance ID
-/ Elastic IP, everything else here still applies as the known-good starting point:
+**LIVE and billing.** Redeployed on a fresh `g6e.xlarge` instance (1x L40S 48GB),
+region `us-east-1`, profile `brijesh`, replacing `qwen3-6-27b` (dense) with
+**`qwen3-coder-30b-a3b`** (MoE, FP8) at the user's request, to fix the "chat grays out"
+slowness (gotcha #21) at the root — decode speed scales with active params, not total.
 
-- **Instance**: `i-0ac190b2d8c0fbffc`, Elastic IP `13.217.184.112` (stable — won't
-  change unless the EIP is released).
-- **Only 2 models enabled now**: `qwen3-6-27b` + `bge-m3`. `qwen3-4b` was explicitly
-  removed at the user's request ("I dont want model qwen3-4b.") — disabled in
-  `stack.yaml` (`enabled: false`), container stopped/removed, litellm + nginx reloaded.
-  Combined GPU usage dropped from ~44.4/46.1 GiB (3 models) to ~34.2/46.1 GiB (2
-  models), then **retuned to use the freed headroom**: `qwen3-6-27b` bumped
-  `gpu_memory_utilization` `0.74`→`0.88` and `max_model_len` `16384`→`32768` (preset
-  default, restored), `max_num_seqs` `32`→`64` — live-tested healthy, restarts=0,
-  Mamba cache block ceiling (gotcha #13) NOT exceeded at 64. New combined GPU usage
-  **~40.7/46.1 GiB** (~4.6GB margin left). vLLM-reported numbers post-retune: GPU KV
-  cache size 115,370 tokens (was 26,093), available KV cache memory 8.12 GiB (was 2.06
-  GiB), maximum concurrency at full 32,768-token requests 3.52x (was 1.59x at
-  16,384-token requests) — all roughly 3.5-4.4x better than before the retune.
-- All containers healthy: `vllm-qwen3-6-27b`, `vllm-bge-m3`, `litellm`, `nginx`,
+- **Instance**: `i-0f3e32ad0b6b4f26d`, Elastic IP `32.193.88.243` (stable — won't
+  change unless the EIP is released). Supersedes the torn-down `i-0ac190b2d8c0fbffc` /
+  `13.217.184.112`, which itself superseded `18.235.60.53` — all prior IPs are dead.
+- **2 models enabled**: `qwen3-coder-30b-a3b` (preset
+  `qwen/qwen3-coder-30b-a3b-instruct-fp8`, new this session) + `bge-m3`. `qwen3-6-27b`
+  entry kept in `stack.yaml` but `enabled: false`, for reference/rollback only.
+- **Qwen3-Coder-30B-A3B-Instruct-FP8**: MoE, ~30.5B total / ~3.3B active params per
+  token, official pre-quantized FP8 checkpoint (`Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`,
+  fine-grained per-block scales, same quant style as the old `qwen3-6-27b`). First-guess
+  tuning (`gpu_memory_utilization: 0.85, max_model_len: 32768, max_num_seqs: 128`) worked
+  on the **first attempt** — no measure-and-adjust loop needed, unlike gotcha #13's dense
+  3-model exercise. No Mamba-cache-block ceiling either (standard MoE transformer, not
+  Qwen3.6's hybrid Mamba/attention design). Combined GPU usage with `bge-m3`: **39.0/46.1
+  GiB** (~7GB margin).
+- **Decode throughput measured at ~94 tokens/s** (389 completion tokens in 4.14s wall
+  time, `qwen3-6-27b` for comparison measured ~16-17 tok/s under gotcha #21) — **~5.5x
+  faster**, confirms the MoE active-vs-total-params hypothesis and resolves the
+  "grays out" UX complaint in practice, without needing either of gotcha #21's two
+  unapplied fix options (FP8 kernel tuning / disabling default thinking). Also confirmed
+  non-thinking by default (`reasoning_parser: null` correct, per the "-Instruct" naming
+  pattern from gotcha #17's qwen3-4b-instruct note) — a plain chat completion came back
+  with clean `content`, no leaked `<think>` block, using only 2 completion tokens for
+  "Say OK and nothing else."
+- **Tool calling confirmed working on `tool_call_parser: qwen3_coder`** — live-tested
+  with a real `tools`-bearing request: `finish_reason: "tool_calls"`, `tool_calls` array
+  correctly populated, only 22 completion tokens (vs `qwen3-6-27b`'s ~2000-token
+  reasoning overhead before it could call a tool, gotcha #17) — this model reasons far
+  less verbosely, if at all, before acting.
+- All containers healthy: `vllm-qwen3-coder-30b-a3b`, `vllm-bge-m3`, `litellm`, `nginx`,
   `open-webui`, `grafana`, `postgres`, `redis`, `prometheus`, exporters.
-- Verified end-to-end: `https://13.217.184.112/healthz` → `ok`; a real chat completion
-  against `qwen3-6-27b` (LiteLLM model id — **not** the dotted `qwen3.6-27b`
-  `served_model_name`, see gotcha #12) through the gateway returned a valid response.
-- **Tool calling / VS Code Agent Mode confirmed working end-to-end** (see gotcha #17):
-  fixed `tool_call_parser: hermes` → `qwen3_xml` and `reasoning_parser: null` →
-  `qwen3`. Live-tested with a real `tools`-bearing request: `finish_reason:
-  "tool_calls"`, `tool_calls` array correctly populated, `reasoning_content` cleanly
-  separated from `content`. The model reasons verbosely before calling a tool (up to
-  ~500 tokens of `<think>` was NOT enough in testing; 2000 was) — set a generous
-  `maxOutputTokens` in any agent-mode client config.
-- TLS cert regenerated with SAN `DNS:llm.internal.example.com, IP:13.217.184.112`;
-  local trust copy at `E:\LLMStack\llm-stack-cert.pem` is now stale (IP will change on
-  next deploy — regenerate per the TLS steps used this session).
-- **Not billing anymore** — torn down via `deploy/aws/teardown.sh`. ~$1.86/hr on-demand
-  rate, ~$1,340/mo if left running 24/7, for reference on any future redeploy.
-- `gateway.litellm.default_model` is `qwen3-6-27b` (changed from `qwen3-4b` after that
-  model was removed) — `opencode.json` at `E:\hw\opencode.json` still points at the old
-  torn-down IP `18.235.60.53` and will need updating to whatever new Elastic IP the next
-  deploy gets before opencode will work again.
-- **Config committed to git** on `awsqwen27` (this session) — no longer an uncommitted
-  diff. What was committed:
-  - `versions.env`: `VLLM_IMAGE` bumped `v0.8.5` → `v0.25.1` (required — see gotcha #10).
-  - `scripts/render.py`: `--task embedding` → `--runner pooling` (see gotcha #11).
-  - `stack.yaml`: final tuned `gpu_memory_utilization`/`max_model_len`/`max_num_seqs`
-    values (see gotcha #13 and #21), `qwen3-4b` disabled, `default_model` →
-    `qwen3-6-27b`.
-  - `configs/models/qwen/qwen3.6-27b.yaml`: `tool_call_parser` → `qwen3_xml`,
-    `reasoning_parser` → `qwen3` (live-tested, see gotcha #17).
-  - `configs/models/qwen/qwen3-4b-instruct.yaml`: same parser fix applied, but never
-    live-tested since the model was disabled before a healthy container came back up —
-    this file is now inert (model disabled) but still committed as-is.
-  - Not yet pushed to the remote, and no PR opened — ask if you want either done.
-- A GitHub PR is not open yet — link was offered (`.../pull/new/awsqwen27`) but the
-  user hasn't asked for it to be created.
+- Verified end-to-end: `https://32.193.88.243/healthz` → `ok`; chat completion against
+  `qwen3-coder-30b-a3b` (the `stack.yaml` id — not the dotted `served_model_name`, see
+  gotcha #8/#12) returned a valid response through the gateway.
+- TLS cert regenerated this session with SAN `DNS:llm.internal.example.com,
+  IP:32.193.88.243`; local trust copy at `E:\LLMStack\llm-stack-cert.pem` refreshed to
+  match.
+- **Billing actively accruing** — ~$1.86/hr on-demand, ~$1,340/mo if left running 24/7.
+  Tear down with `deploy/aws/teardown.sh --yes` when done testing.
+- `gateway.litellm.default_model` is `qwen3-coder-30b-a3b` — `opencode.json` at
+  `E:\hw\opencode.json` still points at a long-dead IP (`18.235.60.53`) and will need
+  updating to `32.193.88.243` before opencode will work against this deployment.
+- **New preset `configs/models/qwen/qwen3-coder-30b-a3b-instruct-fp8.yaml` and
+  `stack.yaml` changes are local-only, not yet committed to git** — ask if you want them
+  committed (matches the standing "don't commit without being asked" rule). A separate
+  bf16 preset `qwen/qwen3-coder-30b-a3b-instruct` already existed in the repo (needs an
+  80GB GPU, not used here) — the new FP8 variant is what's actually deployed.
+- The `awsqwen27` branch's earlier commit (`6e5363b`, the `qwen3-6-27b`/vLLM v0.25.1
+  work) is still local-only too — `origin/awsqwen27` on GitHub is one commit behind.
+  Deploying this session worked around that by `scp`-ing the needed files (`.env`,
+  `stack.yaml`, `versions.env`, `scripts/render.py`, the preset files) directly onto the
+  instance rather than pushing — `deploy/aws/provision.sh`'s remote `git clone` only
+  pulls whatever's actually on `main` on GitHub (just the initial commit), so any future
+  redeploy needs the same manual file-copy step (or a push) to get a working config.
 
 ## AWS access
 
 - **AWS CLI profile**: `brijesh` — always `export AWS_PROFILE=brijesh` before AWS calls.
   On git-bash/Windows, also `export MSYS_NO_PATHCONV=1` for calls with leading-slash args.
-- **SSH**: `ssh -i deploy/aws/.state/llm-stack-key.pem ubuntu@13.217.184.112`
+- **SSH**: `ssh -i deploy/aws/.state/llm-stack-key.pem ubuntu@32.193.88.243`
 - **Teardown**: `deploy/aws/teardown.sh` — verified correct (tag-based discovery of
   instance/SG/EIP, both EBS volumes have `DeleteOnTermination=true`). Use it once done
   with any redeploy to stop charges.
 
-## Previous live deployment (torn down, kept for reference)
+## Previous live deployments (torn down, kept for reference)
 
-- **Instance**: `g4dn.xlarge` (1x T4 16GB), region `us-east-1`, IP `18.235.60.53`
-  (torn down; superseded by the `g6e.xlarge`/`13.217.184.112` deployment above).
+- **`g6e.xlarge`** (1x L40S 48GB), region `us-east-1`, instance `i-0ac190b2d8c0fbffc`,
+  IP `13.217.184.112` — ran `qwen3-6-27b` (dense) + `bge-m3`, torn down 2026-07-25 after
+  validation, superseded by the current `i-0f3e32ad0b6b4f26d`/`32.193.88.243` deployment
+  above (swapped to the MoE `qwen3-coder-30b-a3b` for the throughput fix).
+- **`g4dn.xlarge`** (1x T4 16GB), region `us-east-1`, IP `18.235.60.53` — the original
+  T4 deployment, torn down earlier still.
 
 ## URLs
 
-Live now at Elastic IP `13.217.184.112`:
+Live now at Elastic IP `32.193.88.243`:
 
 | Service | URL | Notes |
 |---|---|---|
-| Open WebUI | `https://13.217.184.112/` | main chat UI |
-| LiteLLM admin UI | `https://13.217.184.112:8443/ui/` | **dedicated port** — do not try `/ui` on 443, see gotcha below |
-| Grafana | `https://13.217.184.112/grafana/` | login: `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD` in `.env` |
-| API gateway (OpenAI-compatible) | `https://13.217.184.112/v1/` | LiteLLM proxy |
-| Health check | `https://13.217.184.112/healthz` | |
+| Open WebUI | `https://32.193.88.243/` | main chat UI |
+| LiteLLM admin UI | `https://32.193.88.243:8443/ui/` | **dedicated port** — do not try `/ui` on 443, see gotcha below |
+| Grafana | `https://32.193.88.243/grafana/` | login: `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD` in `.env` |
+| API gateway (OpenAI-compatible) | `https://32.193.88.243/v1/` | LiteLLM proxy |
+| Health check | `https://32.193.88.243/healthz` | |
 
 TLS is self-signed (`stack.yaml: stack.tls.mode: self-signed`), SAN covers both
-`llm.internal.example.com` and `13.217.184.112`. Local trust copy (e.g. for
+`llm.internal.example.com` and `32.193.88.243`. Local trust copy (e.g. for
 `NODE_EXTRA_CA_CERTS`) lives at `E:\LLMStack\llm-stack-cert.pem`, refreshed for this IP.
 
 Credentials (master key, Grafana admin password, DB passwords, virtual LiteLLM keys)
@@ -101,8 +104,9 @@ WebUI itself uses against LiteLLM (see gotcha #4 for how it must be created).
 ## opencode integration
 
 `E:\hw\opencode.json` is configured with a custom `@ai-sdk/openai-compatible` provider
-— **still points at the old, torn-down IP `18.235.60.53`**; needs updating to
-`13.217.184.112` to work against the current deployment. Uses a dedicated LiteLLM
+— **still points at the old, long-dead IP `18.235.60.53`**; needs updating to
+`32.193.88.243` to work against the current deployment (not yet done — out-of-repo
+file, hasn't been requested). Uses a dedicated LiteLLM
 virtual key (`key_alias: opencode-cli`). Declares an explicit `"limit": {"context":
 16384, "output": 4096}` on the `qwen3-4b` model — opencode can't autodetect context
 limits for custom providers, so without this it defaults to requesting far more output
@@ -351,33 +355,94 @@ in PowerShell).
       internal Docker network for chat traffic — bypasses nginx/TLS for that leg
       entirely). Raw `time_starttransfer` in testing was 16ms — the gateway itself
       starts streaming immediately; the wait is 100% generation time.
-    - Not fixed as of this session — options identified but not applied: (a) disable
-      default thinking mode for plain chat via a chat-template flag (Qwen3 supports
-      this) at some cost to answer quality / tool-calling reliability (thinking helped
-      tool-call accuracy per gotcha #17), or (b) source/generate a tuned FP8 kernel
-      config for this specific L40S shape via vLLM's kernel-tuning tooling.
+    - **Effectively resolved 2026-07-26** by swapping the deployed model to
+      `qwen3-coder-30b-a3b` (MoE) instead of applying either identified fix — see
+      "Current status." ~94 tok/s measured vs ~16-17 tok/s, and the new model doesn't
+      think by default, so both root causes here (untuned FP8 kernel tax, invisible
+      default reasoning) are sidestepped rather than fixed. **Caveat**: neither
+      underlying cause was actually fixed — if a *dense* model is ever redeployed here
+      again, expect this exact symptom to resurface and need one of the two original
+      fix options.
+
+22. **`g6e.xlarge` isn't supported in every AZ within a region — the default subnet
+    `provision.sh` picks can land you in an unsupported one.** `RunInstances` failed
+    outright: `"Your requested instance type (g6e.xlarge) is not supported in your
+    requested Availability Zone (us-east-1f). Please retry ... choosing us-east-1a,
+    us-east-1b, us-east-1c, us-east-1d."` The default subnet for the account/region
+    happened to be in `us-east-1f`. Fixed by looking up the default subnet for a
+    supported AZ (`aws ec2 describe-subnets --filters Name=default-for-az,Values=true`)
+    and passing it explicitly: `AWS_SUBNET_ID=subnet-042ae4293b6a67abe
+    ./deploy/aws/provision.sh` (that subnet is `us-east-1a`). Worth checking before every
+    fresh provision of a `g6e.*` instance type, not just once.
+
+23. **The Deep Learning Base OSS Nvidia Driver AMI's 75GB root disk is mostly consumed
+    before you even pull a model image.** `/usr` alone (driver/CUDA/toolkit install)
+    measured ~47GB. Docker on this AMI uses the **containerd snapshotter image store**
+    (`docker info | grep driver-type` → `io.containerd.snapshotter.v1`), meaning image
+    layers land under `/var/lib/containerd`, not the classic `/var/lib/docker/overlay2`
+    — relocating just `/var/lib/docker` via `daemon.json`'s `data-root` is **not
+    enough**. Pulling the vLLM v0.25.1 image (15-20GB+) failed mid-extract: `failed to
+    extract layer ... write ... no space left on device`. Root-caused via `df -h /`
+    (only 24GB free), `du -sh /var/lib/docker` (220KB — nearly empty) vs `du -sh
+    /var/lib/containerd` (6.3GB and climbing). Fixed by stopping `docker`+`containerd`,
+    deleting both now-disposable dirs, symlinking both to subdirectories of the large
+    (150GB) data EBS volume that's already mounted at the repo's `data/` dir
+    (`/opt/llm-stack/llm-stack/data/containerd` and `.../data/docker`), then restarting
+    both services — confirmed via `docker info | grep "Docker Root Dir"`. Do this
+    **before** the first `./llmstack up` on any fresh instance using this AMI, not after
+    hitting the error.
+
+24. **Prometheus needs its bind-mounted data dir owned by UID/GID 65534 (`nobody`)** on
+    a fresh EBS volume, same class of bug as Grafana's gotcha #14 but a different
+    service/UID. Symptom: `docker logs llm-stack-prometheus` → `panic: Unable to create
+    mmap-ed active query log` / `open /prometheus/queries.active: permission denied`.
+    Confirmed the required UID via `docker inspect -f "{{.Config.User}}"` → `nobody`
+    (65534). Fix: `sudo chown -R 65534:65534 data/prometheus`, then `--force-recreate
+    --no-deps prometheus` (gotcha #5). Expect **both** this and gotcha #14's Grafana
+    chown to be needed on every fresh EBS volume/instance, not just the first time this
+    was found.
+
+25. **`./llmstack up` can abort on a dependency that's merely slow to pass its health
+    check, not actually broken** — `dependency failed to start: container X is
+    unhealthy`. Distinguish a false alarm from a real failure by checking the flagged
+    container directly (`docker inspect` / `docker ps`, using the real
+    `llm-stack`-prefixed container name — see below) before assuming it needs a fix; if
+    it's already `healthy` or trending that way, just re-run `./llmstack up`. This is
+    distinct from gotcha #20's GPU-memory race — no config or GPU issue involved, purely
+    a startup-ordering/timing artifact. Relatedly: **this repo's containers are all
+    prefixed `llm-stack-`** (e.g. `llm-stack-vllm-qwen3-coder-30b-a3b`, not bare
+    `vllm-qwen3-coder-30b-a3b`) — a bare-name `docker inspect` silently fails if stderr
+    is suppressed, which can produce a persistently misleading "not found"/fallback
+    status in any ad-hoc monitoring script.
 
 ## Not yet done / open items
 
-- Instance is torn down — no active billing. Redeploying means `deploy/aws/provision.sh`
-  gets a new instance ID / Elastic IP; update `E:\hw\opencode.json` and the TLS cert SAN
-  to whatever the new IP is (both currently reference the now-terminated
-  `13.217.184.112`, which itself superseded an earlier torn-down `18.235.60.53`).
-- Config is committed on `awsqwen27` but **not pushed**, and no PR is open (link was
-  offered earlier, not yet requested) — ask if either is wanted.
+- **Instance is live and billing** (`i-0f3e32ad0b6b4f26d` / `32.193.88.243`, ~$1.86/hr) —
+  tear down via `deploy/aws/teardown.sh --yes` when done testing to stop charges.
+- **This session's changes are local-only, uncommitted**: new preset
+  `configs/models/qwen/qwen3-coder-30b-a3b-instruct-fp8.yaml` and the `stack.yaml`
+  model-swap edits. Ask before committing/pushing — not yet requested. Separately, the
+  earlier `6e5363b` commit (qwen3-6-27b/vLLM v0.25.1 work, from the prior session) is
+  also still unpushed — `origin/awsqwen27` on GitHub is one commit behind local `main`
+  branch state. No PR is open.
+- `E:\hw\opencode.json` still needs its IP updated to `32.193.88.243` (currently
+  `18.235.60.53`, long dead) — out-of-repo file, not touched automatically.
 - Rate-limiter non-enforcement finding from an earlier investigation (nginx) —
   documented, non-blocking, not revisited since.
-- Consider folding the now-fixed issues (gotchas #4, #10, #11, #13, #14, #17) back into
-  `deploy/aws/user-data.sh` / `provision.sh` / `docs/QUICKSTART.md` / the
-  `qwen/qwen3.6-27b` preset's committed defaults so a fresh deploy doesn't have to
-  rediscover them by hand again — the `--budget 0` docs bug (#4) and the
-  hermes/qwen3_xml tool-parser bug (#17) in particular are footguns for anyone
-  following the repo as shipped.
+- Consider folding the now-fixed issues (gotchas #4, #10, #11, #13, #14, #17, #22, #23,
+  #24) back into `deploy/aws/user-data.sh` / `provision.sh` / `docs/QUICKSTART.md` so a
+  fresh deploy doesn't have to rediscover them by hand again — the `--budget 0` docs bug
+  (#4), the AZ/subnet gap (#22), and the containerd-storage-location trap (#23) in
+  particular cost real time this session and would hit anyone following the repo as
+  shipped.
 - Gotcha #21 (slow single-request throughput + default invisible reasoning) is
-  unresolved — worth tackling before the next redeploy if chat latency matters:
-  either a tuned FP8 kernel config for the L40S shape, or disabling default thinking
-  for plain chat.
-- The final tuned `qwen3-6-27b` values (`gpu_memory_utilization: 0.88,
-  max_model_len: 32768, max_num_seqs: 64`) are specific to this exact 2-model
-  (`qwen3-6-27b` + `bge-m3`) pairing on a 48GB L40S — re-verify on next redeploy rather
-  than assuming they still hold if the model mix changes.
+  effectively resolved in practice by this session's model swap to
+  `qwen3-coder-30b-a3b`, but the two underlying root causes (untuned FP8 GEMM kernel for
+  this exact L40S shape, default-on thinking mode) were never actually fixed — would
+  resurface if a dense model is redeployed here again.
+- The `qwen3-coder-30b-a3b` tuning values (`gpu_memory_utilization: 0.85,
+  max_model_len: 32768, max_num_seqs: 128`) worked first-try for this exact 2-model
+  (`qwen3-coder-30b-a3b` + `bge-m3`) pairing on a 48GB L40S — re-verify (gotcha #13's
+  measure-and-adjust process) on next redeploy rather than assuming they still hold if
+  the model mix changes. The old `qwen3-6-27b` tuned values are preserved in its now-
+  `enabled: false` `stack.yaml` entry for reference/rollback.
