@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hexaware Fine-Tuning Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ground:#111520; --panel:#191F2C; --panel2:#1F2635; --raise:#252E3F;
+  --hair:#28303F; --hair2:#39435A;
+  --text:#C5CDDB; --hi:#EEF2F9; --muted:#727D97;
+  --green:#2E9E7E; --red:#D6453C; --amber:#E8A33D; --violet:#8B7FE8; --blue:#4A8FD4; --cyan:#3FB8C4;
+  --d:'Space Grotesk',system-ui,sans-serif; --m:'JetBrains Mono',ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--ground);color:var(--text);font-family:var(--d);font-size:13px;line-height:1.45;
+  -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;overflow:hidden;height:100vh;max-height:100vh}
+
+.top{display:flex;align-items:center;gap:13px;padding:8px 16px;border-bottom:1px solid var(--hair);flex-shrink:0}
+.bd{font-weight:700;font-size:15px;color:var(--hi);letter-spacing:-.02em}
+.bd i{font-family:var(--m);font-size:8.5px;font-style:normal;color:var(--muted);letter-spacing:.12em;margin-left:7px}
+.bk{font-family:var(--m);font-size:9.5px;color:var(--muted);text-decoration:none;padding:4px 9px;
+  border:1px solid var(--hair2);border-radius:3px;margin-left:6px}
+.bk:hover{color:var(--text)}
+.tb{display:flex;flex-direction:column;margin-left:14px}
+.tb-l{font-family:var(--m);font-size:7.5px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase}
+.tb-v{font-family:var(--m);font-size:10.5px;color:var(--text)}
+.top-r{margin-left:auto;display:flex;align-items:center;gap:7px}
+.pill{font-family:var(--m);font-size:8.5px;letter-spacing:.07em;padding:3px 7px;border-radius:3px;
+  border:1px solid var(--hair2);color:var(--muted)}
+.pill.ok{color:var(--green);border-color:rgba(46,158,126,.4);background:rgba(46,158,126,.08)}
+.pill.bad{color:var(--red);border-color:rgba(214,69,60,.4);background:rgba(214,69,60,.08)}
+.dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--green);margin-right:5px;animation:pu 2s infinite}
+.pill.bad .dot{background:var(--red)}
+@keyframes pu{0%,100%{opacity:1}50%{opacity:.3}}
+
+.ctl{display:flex;align-items:center;gap:9px;padding:7px 16px;border-bottom:1px solid var(--hair);
+  flex-shrink:0;background:var(--panel)}
+.btn{font-family:var(--d);font-size:12px;font-weight:600;background:var(--violet);color:#111520;
+  border:none;padding:6px 14px;border-radius:3px;cursor:pointer}
+.btn:hover{filter:brightness(1.1)}
+.btn:disabled{opacity:.35;cursor:not-allowed}
+.btn.g{background:transparent;color:var(--muted);border:1px solid var(--hair2)}
+.btn.g:hover{color:var(--text)}
+.btn.ok{background:var(--green)}
+.btn.rd{background:var(--red)}
+.note{margin-left:auto;font-family:var(--m);font-size:9.5px;color:var(--muted)}
+
+.kpi{display:grid;grid-template-columns:repeat(6,1fr);border-bottom:1px solid var(--hair);flex-shrink:0}
+.k{padding:8px 14px;border-right:1px solid var(--hair);display:flex;flex-direction:column;gap:1px;min-width:0}
+.k:last-child{border-right:none}
+.k-l{font-family:var(--m);font-size:7.5px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase}
+.k-v{font-family:var(--m);font-size:19px;font-weight:700;color:var(--hi);font-variant-numeric:tabular-nums;line-height:1.15;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.k-v.g{color:var(--green)} .k-v.v{color:var(--violet)} .k-v.a{color:var(--amber)} .k-v.c{color:var(--cyan)}
+.k-s{font-family:var(--m);font-size:8.5px;color:var(--muted)}
+
+.main{display:grid;grid-template-columns:1.5fr 1.05fr .95fr;flex:1;min-height:0;overflow:hidden}
+.col{display:flex;flex-direction:column;min-height:0;overflow:hidden;border-right:1px solid var(--hair)}
+.col:last-child{border-right:none}
+.sec{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.sec+.sec{border-top:1px solid var(--hair)}
+.sh{display:flex;align-items:center;gap:8px;padding:6px 13px;border-bottom:1px solid var(--hair);
+  flex-shrink:0;background:var(--panel)}
+.sh .t{font-family:var(--m);font-size:8.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.sh .r{margin-left:auto;font-family:var(--m);font-size:8.5px;color:var(--muted)}
+.sb{flex:1;overflow-y:auto;padding:9px 12px}
+.sb::-webkit-scrollbar{width:6px} .sb::-webkit-scrollbar-thumb{background:var(--hair);border-radius:3px}
+
+/* run header */
+.run{display:flex;align-items:center;gap:11px;margin-bottom:10px}
+.run-n{font-family:var(--m);font-size:13px;color:var(--hi);font-weight:700}
+.run-b{font-family:var(--m);font-size:8px;letter-spacing:.08em;padding:2px 7px;border-radius:3px}
+.run-b.idle{background:var(--raise);color:var(--muted)}
+.run-b.train{background:rgba(139,127,232,.16);color:var(--violet)}
+.run-b.eval{background:rgba(63,184,196,.16);color:var(--cyan)}
+.run-b.pass{background:rgba(46,158,126,.16);color:var(--green)}
+.run-b.prod{background:var(--green);color:#111520;font-weight:700}
+.run-b.warn{background:rgba(232,163,61,.16);color:var(--amber)}
+.run-b.fail{background:rgba(214,69,60,.16);color:var(--red)}
+.run-r{margin-left:auto;font-family:var(--m);font-size:9.5px;color:var(--muted)}
+
+.pbar{height:6px;background:var(--ground);border-radius:3px;overflow:hidden;margin-bottom:9px;
+  border:1px solid var(--hair)}
+.pbar i{display:block;height:100%;background:linear-gradient(90deg,#4A43A8,#8B7FE8);width:0;transition:width .35s}
+
+.mgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:11px}
+.mm{background:var(--panel);border:1px solid var(--hair);border-radius:4px;padding:7px 9px}
+.mm-l{font-family:var(--m);font-size:7px;letter-spacing:.09em;color:var(--muted);text-transform:uppercase}
+.mm-v{font-family:var(--m);font-size:14px;font-weight:700;color:var(--hi);font-variant-numeric:tabular-nums;margin-top:1px}
+.mm-v.g{color:var(--green)} .mm-v.v{color:var(--violet)}
+
+.chartbox{background:var(--panel);border:1px solid var(--hair);border-radius:4px;padding:8px;margin-bottom:11px}
+svg.ch{width:100%;height:150px;display:block}
+
+.logs{background:var(--ground);border:1px solid var(--hair);border-radius:4px;padding:8px 10px;
+  font-family:var(--m);font-size:9.5px;line-height:1.65;max-height:150px;overflow-y:auto}
+.logs::-webkit-scrollbar{width:5px} .logs::-webkit-scrollbar-thumb{background:var(--hair)}
+.lg{color:var(--muted)} .lg b{color:var(--text);font-weight:400}
+.lg.v{color:var(--violet)} .lg.g{color:var(--green)} .lg.c{color:var(--cyan)} .lg.a{color:var(--amber)} .lg.r{color:var(--red)}
+
+/* dataset / form */
+.ds{background:var(--panel);border:1px solid var(--hair);border-radius:4px;padding:7px 10px;margin-bottom:6px}
+.ds-1{display:flex;align-items:center;gap:7px;font-family:var(--m);font-size:10.5px}
+.ds-n{color:var(--hi);font-weight:500} .ds-c{margin-left:auto;color:var(--muted)}
+.chk{display:flex;align-items:center;gap:7px;font-family:var(--m);font-size:9px;padding:2px 0;color:var(--muted)}
+.chk b{color:var(--text);font-weight:400;flex:1}
+.chk .ic{color:var(--green)}
+
+.fld{margin-bottom:8px}
+.fld label{display:block;font-family:var(--m);font-size:8px;letter-spacing:.08em;color:var(--muted);
+  text-transform:uppercase;margin-bottom:3px}
+.fld input,.fld select{width:100%;background:var(--ground);border:1px solid var(--hair);border-radius:3px;
+  padding:6px 8px;color:var(--text);font-family:var(--m);font-size:11px;outline:none}
+.fld input:focus,.fld select:focus{border-color:var(--violet)}
+.fld2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fldrow{display:flex;gap:6px;margin-bottom:8px}
+.fldrow .fld{flex:1;margin-bottom:0}
+.formerr{font-family:var(--m);font-size:9.5px;color:var(--red);margin-top:6px;white-space:pre-wrap}
+.code{background:var(--ground);border:1px solid var(--hair);border-radius:4px;padding:8px 10px;
+  font-family:var(--m);font-size:10px;color:var(--text);line-height:1.65;overflow-x:auto;white-space:pre}
+
+/* deployment / registry */
+.gate{border:1px solid var(--hair);border-radius:5px;padding:11px 12px;background:var(--panel);margin-bottom:9px}
+.gate.blocked{border-color:rgba(214,69,60,.5);background:rgba(214,69,60,.06)}
+.gate.passed{border-color:rgba(46,158,126,.5);background:rgba(46,158,126,.06)}
+.gate-h{font-family:var(--m);font-size:9.5px;letter-spacing:.09em;font-weight:700;color:var(--muted)}
+.gate.blocked .gate-h{color:var(--red)} .gate.passed .gate-h{color:var(--green)}
+.gate-v{font-family:var(--d);font-size:17px;font-weight:700;color:var(--hi);margin:5px 0 8px;word-break:break-all}
+.gc{display:flex;align-items:center;gap:7px;font-family:var(--m);font-size:9px;padding:2.5px 0;color:var(--muted)}
+.gc b{color:var(--text);font-weight:400;flex:1}
+
+.ad{background:var(--panel);border:1px solid var(--hair);border-radius:4px;padding:8px 10px;margin-bottom:6px}
+.ad.live{border-color:rgba(46,158,126,.45)}
+.ad-1{display:flex;align-items:center;gap:7px;font-family:var(--m);font-size:10px}
+.ad-n{color:var(--hi);font-weight:500}
+.ad-t{font-size:7.5px;letter-spacing:.07em;padding:1.5px 5px;border-radius:2px;background:var(--raise);color:var(--muted)}
+.ad.live .ad-t{background:rgba(46,158,126,.2);color:var(--green)}
+.ad-d{margin-left:auto;color:var(--muted);font-size:8.5px}
+.ad-m{display:flex;gap:12px;margin-top:5px;font-family:var(--m);font-size:8.5px;color:var(--muted)}
+.ad-m b{color:var(--text);font-weight:400}
+
+/* job list */
+.qr{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:3px;background:var(--panel);
+  border:1px solid var(--hair);margin-bottom:5px;font-family:var(--m);font-size:9.5px;cursor:pointer;transition:.12s}
+.qr:hover{border-color:var(--hair2);background:var(--panel2)}
+.qr.sel{border-color:var(--violet)}
+.qr-n{color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qr-s{font-size:7.5px;letter-spacing:.07em;padding:1.5px 5px;border-radius:2px}
+.qr-s.done{background:rgba(46,158,126,.16);color:var(--green)}
+.qr-s.fail{background:rgba(214,69,60,.16);color:var(--red)}
+.qr-s.queue{background:var(--raise);color:var(--muted)}
+.qr-s.train{background:rgba(139,127,232,.16);color:var(--violet)}
+.qr-s.warn{background:rgba(232,163,61,.16);color:var(--amber)}
+.qr-m{color:var(--muted);font-size:8.5px}
+.empty{font-family:var(--m);font-size:9.5px;color:var(--muted);padding:8px 2px}
+@media(max-width:1440px){.main{grid-template-columns:1.35fr 1fr .9fr}.kpi{grid-template-columns:repeat(5,1fr)}.k.k6{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="bd">Hexaware Fine-Tuning Console<i>ADAPTER PIPELINE</i></div>
+  <a class="bk" href="/portal/">← portal</a>
+  <div class="tb"><span class="tb-l">Base model</span><span class="tb-v" id="tb-base">—</span></div>
+  <div class="tb"><span class="tb-l">Method</span><span class="tb-v">QLoRA · 4-bit bnb</span></div>
+  <div class="tb"><span class="tb-l">Hardware</span><span class="tb-v" id="tb-hw">GPU 0</span></div>
+  <div class="top-r">
+    <span class="pill" id="apipill"><span class="dot"></span>CHECKING API</span>
+  </div>
+</div>
+
+<div class="ctl">
+  <button class="btn" id="newrun">New training run</button>
+  <button class="btn rd g" id="cancelrun" disabled>Cancel run</button>
+  <button class="btn ok g" id="redeploy" disabled>Redeploy adapter</button>
+  <span class="note" id="note">select a run, or start a new one</span>
+</div>
+
+<div class="kpi">
+  <div class="k"><span class="k-l">Adapters deployed</span><span class="k-v g" id="k-prod">0</span><span class="k-s">across all runs</span></div>
+  <div class="k"><span class="k-l">Run status</span><span class="k-v" id="k-status">—</span><span class="k-s" id="k-statuss">no run selected</span></div>
+  <div class="k"><span class="k-l">Step</span><span class="k-v v" id="k-step">— / —</span><span class="k-s" id="k-eta">—</span></div>
+  <div class="k"><span class="k-l">Train loss</span><span class="k-v" id="k-loss">—</span><span class="k-s" id="k-vloss">val —</span></div>
+  <div class="k"><span class="k-l">Learning rate</span><span class="k-v c" id="k-lr">—</span><span class="k-s" id="k-gn">grad norm —</span></div>
+  <div class="k k6"><span class="k-l">Elapsed</span><span class="k-v" id="k-elapsed">—</span><span class="k-s" id="k-started">not started</span></div>
+</div>
+
+<div class="main">
+  <div class="col">
+    <div class="sec" style="flex:1">
+      <div class="sh"><span class="t">Active run</span><span class="r" id="run-r">no run selected</span></div>
+      <div class="sb" id="runbox">
+        <div class="empty">Pick a run from Job history on the right, or click "New training run" to launch one.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="sec" style="flex:.86">
+      <div class="sh"><span class="t">Dataset</span><span class="r" id="ds-r"></span></div>
+      <div class="sb" id="dsbox"><div class="empty">no run selected</div></div>
+    </div>
+    <div class="sec" style="flex:1">
+      <div class="sh"><span class="t">Checkpoints</span><span class="r" id="ck-r"></span></div>
+      <div class="sb" id="ckbox"><div class="empty">no checkpoints saved yet</div></div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="sec" style="flex:.9">
+      <div class="sh"><span class="t">Deployment</span><span class="r">auto_deploy</span></div>
+      <div class="sb" id="gatebox"><div class="empty">no run selected</div></div>
+    </div>
+    <div class="sec" style="flex:.78">
+      <div class="sh"><span class="t">Deployed adapters</span><span class="r" id="reg-r">0</span></div>
+      <div class="sb" id="regbox"><div class="empty">none deployed yet</div></div>
+    </div>
+    <div class="sec" style="flex:.62">
+      <div class="sh"><span class="t">Job history</span><span class="r" id="hist-r">—</span></div>
+      <div class="sb" id="qbox"><div class="empty">loading…</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ══════════════ CONSTANTS ══════════════ */
+const API = '/finetune/api';
+const STATUS_LABEL = {
+  queued:'QUEUED', pausing_inference:'PREPARING', training:'TRAINING',
+  resuming_inference:'FINISHING', deploying:'DEPLOYING', succeeded:'DONE',
+  succeeded_deploy_failed:'DEPLOY FAILED', failed:'FAILED', cancelled:'CANCELLED'
+};
+const STATUS_CLASS = {
+  queued:'idle', pausing_inference:'train', training:'train', resuming_inference:'train',
+  deploying:'eval', succeeded:'prod', succeeded_deploy_failed:'warn', failed:'fail', cancelled:'idle'
+};
+const QR_CLASS = {
+  queued:'queue', pausing_inference:'train', training:'train', resuming_inference:'train',
+  deploying:'train', succeeded:'done', succeeded_deploy_failed:'warn', failed:'fail', cancelled:'queue'
+};
+const TERMINAL = new Set(['succeeded','succeeded_deploy_failed','failed','cancelled']);
+
+/* ══════════════ STATE ══════════════ */
+let S = { runs: [], selectedId: null, selected: null, events: [], es: null, formOpen: false };
+const $ = s => document.querySelector(s);
+const fmtTs = t => t ? new Date(t*1000).toLocaleString('en-GB',{hour12:false}) : '—';
+const relTime = t => {
+  if(!t) return '—';
+  const s = Date.now()/1000 - t;
+  if(s < 60) return Math.round(s)+'s ago';
+  if(s < 3600) return Math.round(s/60)+'m ago';
+  if(s < 86400) return Math.round(s/3600)+'h ago';
+  return Math.round(s/86400)+'d ago';
+};
+const fmtDur = s => { s=Math.max(0,Math.round(s)); return Math.floor(s/60)+'m '+(s%60)+'s'; };
+
+/* ══════════════ API ══════════════ */
+async function api(path, opts) {
+  const r = await fetch(API + path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = j.detail || msg; } catch(e) {}
+    throw new Error(msg);
+  }
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('application/json') ? r.json() : null;
+}
+
+/* ══════════════ RUN LIST / HISTORY / REGISTRY ══════════════ */
+async function loadRuns() {
+  try {
+    S.runs = await api('/runs');
+    $('#apipill').className = 'pill ok'; $('#apipill').innerHTML = '<span class="dot"></span>API READY';
+  } catch (e) {
+    $('#apipill').className = 'pill bad'; $('#apipill').innerHTML = '<span class="dot"></span>API UNREACHABLE';
+    $('#qbox').innerHTML = '<div class="empty">could not reach /finetune/api/runs</div>';
+    return;
+  }
+  renderHist(); renderRegistry(); renderKpiDeployed();
+}
+function renderHist() {
+  const rows = [...S.runs].sort((a,b) => b.created_at - a.created_at);
+  $('#hist-r').textContent = rows.length + ' total';
+  if (!rows.length) { $('#qbox').innerHTML = '<div class="empty">no runs yet</div>'; return; }
+  $('#qbox').innerHTML = rows.map(r => `
+    <div class="qr ${r.id===S.selectedId?'sel':''}" data-id="${r.id}">
+      <span class="qr-n">${r.name}</span>
+      <span class="qr-s ${QR_CLASS[r.status]||'queue'}">${(STATUS_LABEL[r.status]||r.status).toUpperCase()}</span>
+    </div>
+    <div class="qr-m" style="margin:-3px 0 6px 8px">${relTime(r.created_at)} · ${r.base_model_id}</div>`).join('');
+  document.querySelectorAll('.qr').forEach(el => el.onclick = () => selectRun(el.dataset.id));
+}
+function renderRegistry() {
+  const deployed = S.runs.filter(r => r.deployed_model_name).sort((a,b) => (b.finished_at||0)-(a.finished_at||0));
+  $('#reg-r').textContent = deployed.length + (deployed.length===1?' adapter':' adapters');
+  if (!deployed.length) { $('#regbox').innerHTML = '<div class="empty">none deployed yet</div>'; return; }
+  $('#regbox').innerHTML = deployed.map(r => `
+    <div class="ad live">
+      <div class="ad-1"><span class="ad-n">${r.deployed_model_name}</span>
+        <span class="ad-t">LIVE</span><span class="ad-d">${relTime(r.finished_at)}</span></div>
+      <div class="ad-m"><span>base <b>${r.base_model_id}</b></span><span>run <b>${r.name}</b></span></div>
+    </div>`).join('');
+}
+function renderKpiDeployed() {
+  $('#k-prod').textContent = S.runs.filter(r => r.deployed_model_name).length;
+}
+
+/* ══════════════ SELECT / STREAM A RUN ══════════════ */
+async function selectRun(id) {
+  if (S.es) { S.es.close(); S.es = null; }
+  S.selectedId = id; S.events = []; S.formOpen = false;
+  try {
+    S.selected = await api('/runs/' + id);
+  } catch (e) {
+    S.selected = null;
+  }
+  renderHist();
+  if (!S.selected) return;
+  $('#tb-base').textContent = S.selected.base_model_id;
+  $('#run-r').textContent = 'job/' + S.selected.id.slice(0,8);
+  renderDataset(); renderRunPanel(); renderGate(); renderControls();
+
+  S.es = new EventSource(API + '/runs/' + id + '/stream');
+  S.es.addEventListener('metric', e => {
+    const payload = JSON.parse(e.data);
+    S.events.push(payload);
+    // Keep S.selected.status in lockstep with the stage transitions as they
+    // stream in -- previously only refreshed at initial fetch / terminal
+    // 'end', so the detail panel could show a stale status (e.g. stuck on
+    // "training") while the independently-polled job history list (loadRuns,
+    // every 15s) had already moved on to the true current status.
+    if (S.selected) {
+      if (payload.event === 'stage' && payload.stage) S.selected.status = payload.stage;
+      else if (payload.event === 'error') S.selected.status = 'failed';
+      else if (payload.event === 'cancelled') S.selected.status = 'cancelled';
+    }
+    renderRunPanel(); renderGate(); renderControls();
+    if (payload.event === 'checkpoint') renderCheckpoints();
+  });
+  S.es.addEventListener('end', async e => {
+    S.es.close(); S.es = null;
+    try { S.selected = await api('/runs/' + id); } catch (err) {}
+    await loadRuns();
+    renderRunPanel(); renderGate(); renderControls();
+  });
+  S.es.onerror = () => {}; // browser auto-reconnects; terminal runs close server-side via 'end'
+  renderCheckpoints();
+}
+
+function lastOf(kind) { for (let i=S.events.length-1;i>=0;i--) if (S.events[i].event===kind) return S.events[i]; return null; }
+function firstOf(kind) { return S.events.find(e => e.event===kind) || null; }
+
+function renderDataset() {
+  const r = S.selected;
+  $('#ds-r').textContent = r.train_dataset_source;
+  $('#dsbox').innerHTML = `
+    <div class="ds"><div class="ds-1"><span class="ds-n">train</span><span class="ds-c">${r.train_dataset_source}</span></div>
+      <div style="font-size:9px;color:var(--muted);margin-top:1px;word-break:break-all">${r.train_dataset_ref}</div></div>
+    ${r.val_dataset_ref ? `<div class="ds"><div class="ds-1"><span class="ds-n">val</span><span class="ds-c">${r.val_dataset_source}</span></div>
+      <div style="font-size:9px;color:var(--muted);margin-top:1px;word-break:break-all">${r.val_dataset_ref}</div></div>`
+      : `<div class="chk"><span class="ic">–</span><b>no validation dataset provided</b></div>`}
+    <div class="chk"><span class="ic">✓</span><b>validated at upload/dataset load time</b></div>`;
+}
+function renderCheckpoints() {
+  const cps = S.events.filter(e => e.event==='checkpoint');
+  $('#ck-r').textContent = cps.length + ' saved';
+  if (!cps.length) { $('#ckbox').innerHTML = '<div class="empty">no checkpoints saved yet</div>'; return; }
+  $('#ckbox').innerHTML = cps.slice().reverse().map(c => `
+    <div class="ds"><div class="ds-1"><span class="ds-n">step ${c.step}</span><span class="ds-c">${relTime(c.ts)}</span></div></div>`).join('');
+}
+
+function renderChart() {
+  const W=600,H=150;
+  const tl = S.events.filter(e=>e.event==='log' && e.loss!=null).map(e=>({x:e.step,y:e.loss}));
+  const vl = S.events.filter(e=>e.event==='eval' && e.eval_loss!=null).map(e=>({x:e.step,y:e.eval_loss}));
+  const tb = firstOf('train_begin');
+  const totalSteps = tb ? tb.total_steps : (tl.length ? tl[tl.length-1].x : 1);
+  $('#ch-r').textContent = tl.length ? 'min '+Math.min(...tl.map(p=>p.y)).toFixed(4) : '';
+  if (tl.length < 2) { $('#chart').innerHTML=''; return; }
+  const allY = [...tl.map(p=>p.y), ...vl.map(p=>p.y)];
+  const mx = Math.max(...allY)*1.05, mn = Math.min(...allY)*0.9;
+  const x = v => v/Math.max(totalSteps,1)*W, y = v => H-6-((v-mn)/((mx-mn)||1))*(H-18);
+  let g=''; for(let i=0;i<=4;i++){const gy=6+i*(H-24)/4; g+=`<line x1="0" y1="${gy}" x2="${W}" y2="${gy}" stroke="#28303F" stroke-width=".6"/>`;}
+  let d='M'+x(tl[0].x)+','+y(tl[0].y); tl.forEach(p=>{d+=' L'+x(p.x)+','+y(p.y);});
+  let vd=''; if(vl.length>1){ vd='M'+x(vl[0].x)+','+y(vl[0].y); vl.forEach(p=>{vd+=' L'+x(p.x)+','+y(p.y);}); }
+  // A single eval checkpoint (the common case -- eval_steps defaults to 50,
+  // so a short run only ever gets one) has no line to draw, just one small
+  // dot -- easy to lose against the train-loss curve since the two values
+  // are often close. Give every eval point a white halo + bigger radius so a
+  // lone point still reads clearly instead of vanishing into the train line.
+  $('#chart').innerHTML = g+
+    `<path d="${d} L${x(tl[tl.length-1].x)},${H} L${x(tl[0].x)},${H} Z" fill="rgba(139,127,232,.12)"/>
+     <path d="${d}" fill="none" stroke="#8B7FE8" stroke-width="1.6"/>
+     ${vd?`<path d="${vd}" fill="none" stroke="#3FB8C4" stroke-width="1.4" stroke-dasharray="3,2"/>`:''}
+     ${vl.map(p=>`<circle cx="${x(p.x)}" cy="${y(p.y)}" r="4.5" fill="#3FB8C4" stroke="#111520" stroke-width="1.5"/>`).join('')}`;
+}
+
+const LOG_FMT = {
+  stage: e => [`stage → <b>${e.stage}</b>`, 'v'],
+  train_begin: e => [`training begun · <b>${e.total_steps}</b> steps`, 'v'],
+  log: e => [`step <b>${e.step}</b> · loss ${e.loss!=null?e.loss.toFixed(4):'—'}${e.learning_rate!=null?' · lr '+e.learning_rate.toExponential(2):''}`, 'c'],
+  eval: e => [`eval @ step <b>${e.step}</b> · val_loss <b>${e.eval_loss!=null?e.eval_loss.toFixed(4):'—'}</b>`, 'c'],
+  checkpoint: e => [`checkpoint saved · step <b>${e.step}</b>`, ''],
+  train_end: e => [`training complete · <b>${e.step}</b> steps`, 'g'],
+  adapter_saved: e => ['adapter saved to disk', 'g'],
+  done: e => [e.deployed_model_name ? `run succeeded · deployed as <b>${e.deployed_model_name}</b>` : 'run succeeded', 'g'],
+  error: e => [`error: ${e.message}`, 'r'],
+  cancelled: e => ['run cancelled', 'a'],
+};
+function renderLogs() {
+  const el = $('#logs'); if (!el) return;
+  el.innerHTML = S.events.filter(e => LOG_FMT[e.event]).map(e => {
+    const [txt, cls] = LOG_FMT[e.event](e);
+    const t = e.ts ? new Date(e.ts*1000).toLocaleTimeString('en-GB',{hour12:false}) : '';
+    return `<div class="lg ${cls}"><b>${t}</b> ${txt}</div>`;
+  }).join('');
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderRunPanel() {
+  const r = S.selected; if (!r) return;
+  const cls = STATUS_CLASS[r.status] || 'idle';
+  const lastLog = lastOf('log'), lastEval = lastOf('eval'), tb = firstOf('train_begin');
+  const step = lastLog ? lastLog.step : 0;
+  const total = tb ? tb.total_steps : null;
+  const pct = total ? Math.min(100, step/total*100) : 0;
+
+  $('#runbox').innerHTML = `
+    <div class="run">
+      <span class="run-n">${r.name}</span>
+      <span class="run-b ${cls}">${STATUS_LABEL[r.status]||r.status}</span>
+      <span class="run-r">${r.id.slice(0,12)}</span>
+    </div>
+    <div class="pbar"><i style="width:${pct}%"></i></div>
+    <div class="mgrid">
+      <div class="mm"><div class="mm-l">Epoch</div><div class="mm-v">${lastLog&&lastLog.epoch!=null?lastLog.epoch.toFixed(2):'—'}</div></div>
+      <div class="mm"><div class="mm-l">LR</div><div class="mm-v v">${lastLog&&lastLog.learning_rate!=null?lastLog.learning_rate.toExponential(2):'—'}</div></div>
+      <div class="mm"><div class="mm-l">Grad norm</div><div class="mm-v">${lastLog&&lastLog.grad_norm!=null?lastLog.grad_norm.toFixed(3):'—'}</div></div>
+      <div class="mm"><div class="mm-l">Val loss</div><div class="mm-v g">${lastEval&&lastEval.eval_loss!=null?lastEval.eval_loss.toFixed(4):'—'}</div></div>
+    </div>
+    <div class="chartbox">
+      <div style="display:flex;font-family:var(--m);font-size:8px;letter-spacing:.08em;color:var(--muted);margin-bottom:4px">
+        <span style="color:var(--violet)">■ TRAIN LOSS</span>
+        <span style="color:var(--cyan);margin-left:12px">■ VAL LOSS</span>
+        <span style="margin-left:auto" id="ch-r"></span></div>
+      <svg class="ch" id="chart" viewBox="0 0 600 150" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="logs" id="logs"></div>`;
+  renderChart(); renderLogs();
+
+  $('#k-status').textContent = STATUS_LABEL[r.status] || r.status;
+  $('#k-status').className = 'k-v ' + (r.status==='succeeded'?'g':r.status==='failed'?'':r.status==='training'?'v':'');
+  $('#k-statuss').textContent = r.error_message ? r.error_message.slice(0,40) : r.name;
+  $('#k-step').textContent = total ? `${step} / ${total}` : (step ? `${step} / —` : '— / —');
+  $('#k-loss').textContent = lastLog && lastLog.loss!=null ? lastLog.loss.toFixed(4) : '—';
+  $('#k-vloss').textContent = lastEval && lastEval.eval_loss!=null ? 'val '+lastEval.eval_loss.toFixed(4) : 'val —';
+  $('#k-lr').textContent = lastLog && lastLog.learning_rate!=null ? lastLog.learning_rate.toExponential(2) : '—';
+  $('#k-gn').textContent = 'grad norm ' + (lastLog && lastLog.grad_norm!=null ? lastLog.grad_norm.toFixed(3) : '—');
+  const startedAt = r.started_at, endedAt = r.finished_at || (Date.now()/1000);
+  $('#k-elapsed').textContent = startedAt ? fmtDur(endedAt - startedAt) : '—';
+  $('#k-started').textContent = startedAt ? 'started ' + relTime(startedAt) : 'not started';
+  $('#k-eta').textContent = TERMINAL.has(r.status) ? 'finished' : (r.status==='training' ? 'in progress' : r.status);
+}
+
+function renderGate() {
+  const r = S.selected; if (!r) { $('#gatebox').innerHTML = '<div class="empty">no run selected</div>'; return; }
+  const status = r.status;
+  let hd, vv, cls = '';
+  if (status === 'succeeded' && r.deployed_model_name) { hd='DEPLOYED'; vv=r.deployed_model_name; cls='passed'; }
+  else if (status === 'succeeded' && !r.deployed_model_name) { hd='TRAINED — NOT DEPLOYED'; vv='auto_deploy disabled'; cls=''; }
+  else if (status === 'succeeded_deploy_failed') { hd='DEPLOY FAILED'; vv=r.error_message||'unknown error'; cls='blocked'; }
+  else if (status === 'failed') { hd='TRAINING FAILED'; vv=r.error_message||'unknown error'; cls='blocked'; }
+  else if (status === 'cancelled') { hd='CANCELLED'; vv='run was cancelled'; cls=''; }
+  else { hd='IN PROGRESS'; vv=STATUS_LABEL[status]||status; cls=''; }
+
+  $('#gatebox').innerHTML = `
+    <div class="gate ${cls}">
+      <div class="gate-h">${hd}</div>
+      <div class="gate-v">${vv}</div>
+      <div class="gc"><b>base model</b><span>${r.base_model_id}</span></div>
+      <div class="gc"><b>created</b><span>${fmtTs(r.created_at)}</span></div>
+      <div class="gc"><b>finished</b><span>${fmtTs(r.finished_at)}</span></div>
+    </div>
+    ${r.deployed_model_name ? `<div class="code">curl $GW/v1/chat/completions \\
+  -H "Authorization: Bearer $KEY" \\
+  -d '{"model":"${r.deployed_model_name}","messages":[…]}'</div>` : ''}`;
+}
+
+function renderControls() {
+  const r = S.selected;
+  $('#cancelrun').disabled = !r || TERMINAL.has(r.status);
+  $('#redeploy').disabled = !r || r.status !== 'succeeded_deploy_failed';
+  $('#note').textContent = r ? `run ${r.name} · ${STATUS_LABEL[r.status]||r.status}` : 'select a run, or start a new one';
+}
+
+/* ══════════════ NEW RUN FORM ══════════════ */
+function openForm() {
+  if (S.es) { S.es.close(); S.es = null; }
+  S.selectedId = null; S.selected = null; S.formOpen = true;
+  renderHist();
+  $('#tb-base').textContent = '—'; $('#run-r').textContent = 'new run';
+  $('#dsbox').innerHTML = '<div class="empty">fill in the form on the left</div>';
+  $('#ck-r').textContent = ''; $('#ckbox').innerHTML = '<div class="empty">—</div>';
+  $('#gatebox').innerHTML = '<div class="empty">—</div>';
+  renderControls();
+  $('#runbox').innerHTML = `
+    <div class="fld"><label>Run name</label><input id="f-name" placeholder="e.g. support-tone-v1" maxlength="48"></div>
+    <div class="fld"><label>Train dataset — upload .jsonl</label><input id="f-file" type="file" accept=".jsonl,application/json"></div>
+    <div class="fld"><label>…or an HF Hub dataset id (leave file empty to use this)</label><input id="f-hf" placeholder="org/dataset-name"></div>
+    <div class="fld"><label>Validation dataset — upload .jsonl (optional)</label><input id="f-val-file" type="file" accept=".jsonl,application/json"></div>
+    <div class="fld"><label>…or an HF Hub dataset id (leave file empty to use this)</label><input id="f-val-hf" placeholder="org/dataset-name"></div>
+    <div class="fldrow">
+      <div class="fld"><label>LoRA r</label><input id="f-r" type="number" value="16" min="1" max="32"></div>
+      <div class="fld"><label>LoRA alpha</label><input id="f-alpha" type="number" value="32" min="1" max="256"></div>
+      <div class="fld"><label>Epochs</label><input id="f-epochs" type="number" value="3" min="0.1" max="50" step="0.5"></div>
+    </div>
+    <div class="fldrow">
+      <div class="fld"><label>Learning rate</label><input id="f-lr" type="number" value="0.0002" step="0.00001"></div>
+      <div class="fld"><label>Batch size</label><input id="f-bs" type="number" value="4" min="1" max="64"></div>
+      <div class="fld"><label>Grad accum</label><input id="f-ga" type="number" value="4" min="1" max="128"></div>
+    </div>
+    <button class="btn" id="f-submit" style="width:100%;margin-top:4px">Upload dataset &amp; launch run</button>
+    <div class="formerr" id="f-err"></div>
+    <div style="font-family:var(--m);font-size:8.5px;color:var(--muted);margin-top:10px;line-height:1.6">
+      Launching pauses every model sharing this run's GPU for the duration of training
+      (stack.yaml: finetune.pause_models), then resumes them and hot-loads the finished
+      adapter back into the base model's vLLM container.</div>`;
+  $('#f-submit').onclick = submitNewRun;
+}
+async function submitNewRun() {
+  const err = $('#f-err'); err.textContent = '';
+  const name = $('#f-name').value.trim();
+  const file = $('#f-file').files[0];
+  const hf = $('#f-hf').value.trim();
+  const valFile = $('#f-val-file').files[0];
+  const valHf = $('#f-val-hf').value.trim();
+  if (!name) { err.textContent = 'run name is required'; return; }
+  if (!file && !hf) { err.textContent = 'provide either a .jsonl upload or an HF dataset id'; return; }
+  $('#f-submit').disabled = true; $('#f-submit').textContent = 'uploading…';
+  try {
+    let train_dataset;
+    if (file) {
+      const fd = new FormData(); fd.append('file', file);
+      const up = await api('/datasets/upload', { method: 'POST', body: fd });
+      train_dataset = { source: 'upload', ref: up.upload_id };
+    } else {
+      train_dataset = { source: 'hf', ref: hf };
+    }
+    let val_dataset = null;
+    if (valFile) {
+      const fd = new FormData(); fd.append('file', valFile);
+      const up = await api('/datasets/upload', { method: 'POST', body: fd });
+      val_dataset = { source: 'upload', ref: up.upload_id };
+    } else if (valHf) {
+      val_dataset = { source: 'hf', ref: valHf };
+    }
+    $('#f-submit').textContent = 'launching…';
+    const body = {
+      name,
+      train_dataset,
+      ...(val_dataset ? { val_dataset } : {}),
+      hyperparameters: {
+        lora_r: +$('#f-r').value,
+        lora_alpha: +$('#f-alpha').value,
+        num_train_epochs: +$('#f-epochs').value,
+        learning_rate: +$('#f-lr').value,
+        per_device_train_batch_size: +$('#f-bs').value,
+        gradient_accumulation_steps: +$('#f-ga').value,
+      },
+    };
+    const created = await api('/runs', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    S.formOpen = false;
+    await loadRuns();
+    selectRun(created.id);
+  } catch (e) {
+    err.textContent = e.message || String(e);
+    $('#f-submit').disabled = false; $('#f-submit').textContent = 'Upload dataset & launch run';
+  }
+}
+
+/* ══════════════ ACTIONS ══════════════ */
+$('#newrun').onclick = openForm;
+$('#cancelrun').onclick = async () => {
+  if (!S.selectedId) return;
+  $('#cancelrun').disabled = true;
+  try { await api('/runs/' + S.selectedId + '/cancel', { method: 'POST' }); }
+  catch (e) { alert('cancel failed: ' + e.message); }
+};
+$('#redeploy').onclick = async () => {
+  if (!S.selectedId) return;
+  $('#redeploy').disabled = true;
+  try {
+    S.selected = await api('/runs/' + S.selectedId + '/redeploy', { method: 'POST' });
+    await loadRuns(); renderGate(); renderControls();
+  } catch (e) { alert('redeploy failed: ' + e.message); renderControls(); }
+};
+
+/* ══════════════ INIT ══════════════ */
+loadRuns();
+setInterval(loadRuns, 15000);
+</script>
+</body>
+</html>

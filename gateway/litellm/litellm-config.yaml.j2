@@ -8,12 +8,26 @@ model_list:
       api_key: "sk-local-vllm"
       rpm: {{ cfg.gateway.rate_limits.default_rpm }}
       tpm: {{ cfg.gateway.rate_limits.default_tpm }}
+    model_info:
+      input_cost_per_token: {{ "%.10f" % (m.pricing.input_per_1m_tokens / 1000000) }}
+      output_cost_per_token: {{ "%.10f" % (m.pricing.output_per_1m_tokens / 1000000) }}
 {% endfor %}
 {% for om in ollama_models %}
   - model_name: ollama-{{ om }}
     litellm_params:
       model: ollama/{{ om }}
       api_base: http://ollama:11434
+{% endfor %}
+{% for em in external_models %}
+  - model_name: {{ em.id }}
+    litellm_params:
+      model: bedrock/{{ em.bedrock_model_id }}
+      aws_region_name: {{ em.region }}
+      aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID
+      aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY
+    model_info:
+      input_cost_per_token: {{ "%.10f" % (em.pricing.input_per_1m_tokens / 1000000) }}
+      output_cost_per_token: {{ "%.10f" % (em.pricing.output_per_1m_tokens / 1000000) }}
 {% endfor %}
   # Stable aliases so clients (Open WebUI, apps) don't need to know which
   # concrete model is "the default" — that's a stack.yaml decision, not theirs.
@@ -43,6 +57,20 @@ litellm_settings:
     port: 6379
     password: os.environ/REDIS_PASSWORD
     ttl: 3600
+{% endif %}
+{% if frontier_fallback_model %}
+  # Oversized requests (beyond a local model's context window) automatically
+  # retry against the frontier model instead of erroring/truncating.
+  context_window_fallbacks:
+{% for m in models if m.task != "embedding" %}
+    - {{ "{" }}{{ m.id }}: [{{ frontier_fallback_model.id }}]{{ "}" }}
+{% endfor %}
+  # Backend errors (local vLLM down/erroring) automatically retry against the
+  # frontier model instead of failing the request outright.
+  fallbacks:
+{% for m in models if m.task != "embedding" %}
+    - {{ "{" }}{{ m.id }}: [{{ frontier_fallback_model.id }}]{{ "}" }}
+{% endfor %}
 {% endif %}
 
 router_settings:

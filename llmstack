@@ -11,6 +11,7 @@ Usage: ./llmstack <command> [args]
 
   validate                     Validate stack.yaml (schema + hardware + VRAM checks)
   render                       Regenerate everything under generated/ from stack.yaml
+  build [service...]           Build image(s) that need it (currently just: finetune)
   up [profile|service]         Bring the stack up (all layers, or one profile/service)
   down [service]                Stop the stack (all layers, or one service)
   restart [service]            Restart everything, or one service
@@ -23,7 +24,7 @@ Usage: ./llmstack <command> [args]
   keys create --team T --budget B [--models a,b] [--rpm N] [--tpm N]
                                 Create a LiteLLM virtual key
   test                          Smoke test: chat completion through nginx -> litellm -> vllm
-  backup [--out DIR]            Back up Postgres + Grafana + Open WebUI state
+  backup [--out DIR]            Back up Postgres + Grafana + Open WebUI + finetune db
   restore <archive.tar.gz>      Restore a backup created by `backup`
   preflight                     Check/install host prerequisites (Ubuntu 22.04/24.04)
 
@@ -39,6 +40,12 @@ cmd_render() {
     "$PYTHON" "$ROOT_DIR/scripts/render.py" "$STACK_YAML"
 }
 
+cmd_build() {
+    load_env --optional
+    ensure_rendered
+    compose build "$@"
+}
+
 cmd_up() {
     load_env
     ensure_rendered
@@ -46,7 +53,7 @@ cmd_up() {
     if [ $# -eq 0 ]; then
         # shellcheck disable=SC2046
         compose $(active_profiles) up -d
-    elif [[ "$1" =~ ^(inference|gateway|observability|ui)$ ]]; then
+    elif [[ "$1" =~ ^(inference|gateway|observability|ui|finetune)$ ]]; then
         compose --profile "$1" up -d
     else
         compose up -d "$1"
@@ -118,6 +125,7 @@ main() {
     case "$sub" in
         validate)  cmd_validate "$@" ;;
         render)    cmd_render "$@" ;;
+        build)     cmd_build "$@" ;;
         up)        cmd_up "$@" ;;
         down)      cmd_down "$@" ;;
         restart)   cmd_restart "$@" ;;

@@ -28,3 +28,11 @@ deploy/*/.state/
 
 # Claude Code local tool state
 .claude/
+
+# finetune/ frontend build artifacts (rebuilt by finetune/Dockerfile)
+finetune/frontend/node_modules/
+finetune/frontend/dist/
+
+# console/ frontend build artifacts (rebuilt by console/Dockerfile)
+console/frontend/node_modules/
+console/frontend/dist/

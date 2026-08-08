@@ -227,3 +227,163 @@ gateway: {litellm: {default_model: chat}}
 def test_missing_config_file_exits(tmp_path):
     with pytest.raises(SystemExit):
         schema.load_stack(tmp_path / "does-not-exist.yaml")
+
+
+def test_finetune_disabled_by_default(minimal_stack_yaml):
+    cfg = schema.load_stack(minimal_stack_yaml)
+    assert cfg.finetune.enabled is False
+
+
+def test_console_disabled_by_default(minimal_stack_yaml):
+    cfg = schema.load_stack(minimal_stack_yaml)
+    assert cfg.console.enabled is False
+    assert cfg.console.refresh_interval_s == 5
+
+
+def test_console_zero_refresh_interval_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: chat}}
+console: {enabled: true, refresh_interval_s: 0}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_finetune_requires_enabled_base_model(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: false, gpus: [0]}
+  - {id: other, preset: baai/bge-m3, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: other}}
+finetune: {enabled: true, base_model: chat, gpus: [0]}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_finetune_valid_base_model_accepted(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: chat}}
+finetune: {enabled: true, base_model: chat, gpus: [0]}
+""")
+    cfg = schema.load_stack(p)
+    assert cfg.finetune.base_model == "chat"
+
+
+def test_finetune_unknown_pause_model_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: chat}}
+finetune: {enabled: true, base_model: chat, gpus: [0], pause_models: [nobody]}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_finetune_gpu_index_beyond_hardware_count_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+hardware: {gpus: 1}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: chat}}
+finetune: {enabled: true, base_model: chat, gpus: [3]}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_external_models_disabled_by_default_is_valid(minimal_stack_yaml):
+    cfg = schema.load_stack(minimal_stack_yaml)
+    assert cfg.external_models == []
+    assert cfg.gateway.litellm.frontier_fallback_model is None
+
+
+def test_external_model_duplicate_ids_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+external_models:
+  - {id: sonnet, enabled: false, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+  - {id: sonnet, enabled: false, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+gateway: {litellm: {default_model: chat}}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_external_model_id_collision_with_local_model_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: sonnet, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+external_models:
+  - {id: sonnet, enabled: false, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+gateway: {litellm: {default_model: sonnet}}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_frontier_fallback_model_must_be_enabled_external_model(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+external_models:
+  - {id: sonnet, enabled: false, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+gateway: {litellm: {default_model: chat, frontier_fallback_model: sonnet}}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_frontier_fallback_model_valid_when_external_model_enabled(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+external_models:
+  - {id: sonnet, enabled: true, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+gateway: {litellm: {default_model: chat, frontier_fallback_model: sonnet}}
+""")
+    cfg = schema.load_stack(p)
+    assert cfg.gateway.litellm.frontier_fallback_model == "sonnet"
+    assert cfg.external_models[0].pricing.input_per_1m_tokens == 0.0
+
+
+def test_external_model_id_casing_rejected(tmp_path):
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+external_models:
+  - {id: Sonnet, enabled: false, bedrock_model_id: anthropic.claude-sonnet-4-5-20250929-v1:0}
+gateway: {litellm: {default_model: chat}}
+""")
+    with pytest.raises(SystemExit):
+        schema.load_stack(p)
+
+
+def test_finetune_disabled_skips_base_model_validation(tmp_path):
+    """finetune.base_model can be garbage/unset while finetune.enabled is
+    false -- the section is simply inert until turned on."""
+    p = write_stack(tmp_path, """
+stack: {name: t, domain: t.example.com}
+models:
+  - {id: chat, preset: qwen/qwen3-4b-instruct, enabled: true, gpus: [0]}
+gateway: {litellm: {default_model: chat}}
+finetune: {enabled: false, base_model: does-not-exist}
+""")
+    cfg = schema.load_stack(p)
+    assert cfg.finetune.enabled is False

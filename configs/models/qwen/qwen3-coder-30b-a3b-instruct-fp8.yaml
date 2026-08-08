@@ -9,6 +9,15 @@
 family: qwen
 display_name: Qwen3-Coder-30B-A3B-Instruct (FP8)
 hf_repo: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+# QLoRA fine-tuning (finetune/app/training/train.py) needs an unquantized
+# checkpoint to quantize on-the-fly via bitsandbytes -- it can't re-quantize
+# an already FP8-block-quantized checkpoint. training_hf_repo overrides just
+# the repo finetune/ downloads and trains against; the model still SERVES
+# from the FP8 checkpoint above. The finished LoRA adapter hot-loads into
+# the FP8-serving vLLM container the same as any other adapter (this is
+# standard practice -- train QLoRA against the unquantized base, deploy the
+# adapter onto whichever quantization the serving engine actually runs).
+training_hf_repo: Qwen/Qwen3-Coder-30B-A3B-Instruct
 served_model_name: qwen3-coder-30b-a3b
 task: chat
 dtype: bfloat16

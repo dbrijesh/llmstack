@@ -49,7 +49,7 @@ def _merge_model(model, preset: dict) -> dict:
     return merged
 
 
-def _vllm_command(model, merged: dict) -> list[str]:
+def _vllm_command(model, merged: dict, lora_enabled: bool = False) -> list[str]:
     args = [
         "--host", "0.0.0.0",
         "--port", "8000",
@@ -84,6 +84,33 @@ def _vllm_command(model, merged: dict) -> list[str]:
         args += ["--reasoning-parser", str(merged["reasoning_parser"])]
     if merged.get("task") == "embedding":
         args += ["--runner", "pooling"]
+    if lora_enabled:
+        # Static bounds -- can't change at runtime, only via re-render + recreate.
+        # A trained adapter with rank > 32 needs max_lora_rank raised here first
+        # (mirror any change in finetune/app/schemas.py + train.py's MAX_LORA_RANK).
+        #
+        # max_loras=4/max_lora_rank=64 (the original values) OOM'd outright on a
+        # single-GPU MoE colocation (this model + bge-m3, 44.39 GiB device): vLLM's
+        # fused-MoE LoRA implementation ("MoE model detected. Using fused MoE LoRA
+        # implementation.") allocates w13/w2 LoRA A/B weight-buffer tensors sized by
+        # max_loras * max_lora_rank *per expert, per MoE layer* -- unlike a dense
+        # model, this scales with the (large) total expert count, not just
+        # hidden_size, so it dwarfs a dense model's LoRA memory footprint. Lowering
+        # gpu_memory_utilization did NOT help (confirmed by live testing): this
+        # allocation happens during model+LoRA loading itself, before vLLM's
+        # utilization-fraction bookkeeping (which only governs the later KV-cache
+        # sizing decision) is ever consulted -- identical OOM numbers
+        # (42.46 GiB in use, 121.94 MiB free, tried to allocate 128 MiB) at both
+        # 0.85 and 0.80. max_loras=1 (single hot adapter -- fine for a self-hosted
+        # single-user setup) and max_lora_rank=32 (2x headroom over the finetune
+        # UI's default training rank of 16) cuts the LoRA buffer footprint ~8x.
+        # Retune further (more measure-and-adjust, gotcha #13-style) if still OOMing.
+        args += [
+            "--enable-lora",
+            "--max-lora-rank", "32",
+            "--max-loras", "1",
+            "--max-cpu-loras", "2",
+        ]
     for extra in merged.get("extra_args") or []:
         args.append(str(extra))
     return args
@@ -103,6 +130,8 @@ def build_model_contexts(cfg: StackConfig) -> list[dict]:
         merged = _merge_model(m, preset)
         weights_gb = (merged.get("vram") or {}).get("weights_gb", 20)
         start_period = max(MIN_START_PERIOD_S, int(weights_gb) * SECONDS_PER_GB)
+        lora_enabled = cfg.finetune.enabled and m.id == cfg.finetune.base_model
+        pricing = m.pricing.model_dump() if m.pricing else {"input_per_1m_tokens": 0.0, "output_per_1m_tokens": 0.0}
         out.append(
             {
                 "id": m.id,
@@ -112,10 +141,32 @@ def build_model_contexts(cfg: StackConfig) -> list[dict]:
                 "gpus": m.gpus,
                 "gpu_count": len(m.gpus),
                 "cuda_visible_devices": ",".join(str(i) for i in range(len(m.gpus))) or "0",
-                "command": _vllm_command(m, merged),
+                "command": _vllm_command(m, merged, lora_enabled=lora_enabled),
                 "start_period_s": start_period,
                 "chat_template_file": merged.get("chat_template"),
                 "hf_repo": merged["hf_repo"],
+                "training_hf_repo": merged.get("training_hf_repo") or merged["hf_repo"],
+                "lora_enabled": lora_enabled,
+                "pricing": pricing,
+            }
+        )
+    return out
+
+
+def build_external_model_contexts(cfg: StackConfig) -> list[dict]:
+    """External (non-vLLM) model_list entries — currently just AWS Bedrock."""
+    out = []
+    for em in cfg.external_models:
+        if not em.enabled:
+            continue
+        out.append(
+            {
+                "id": em.id,
+                "provider": em.provider,
+                "bedrock_model_id": em.bedrock_model_id,
+                "region": em.region,
+                "context_window": em.context_window,
+                "pricing": em.pricing.model_dump(),
             }
         )
     return out
@@ -140,6 +191,22 @@ def _warn_shared_gpus(cfg: StackConfig) -> None:
             )
 
 
+def _finetune_pause_model_ids(cfg: StackConfig, models_by_id: dict) -> list[str]:
+    """Which enabled model ids a fine-tuning run must stop before it starts.
+
+    Explicit finetune.pause_models wins; otherwise auto-derive every enabled
+    model sharing a GPU with finetune.gpus (the base model itself included,
+    since its own inference container has to stop too before training can
+    use that GPU, then gets hot-reloaded with the new adapter afterward).
+    """
+    if not cfg.finetune.enabled:
+        return []
+    if cfg.finetune.pause_models:
+        return [mid for mid in cfg.finetune.pause_models if mid in models_by_id]
+    gpu_set = set(cfg.finetune.gpus)
+    return [mid for mid, m in models_by_id.items() if gpu_set & set(m["gpus"])]
+
+
 def render_all(cfg_path: Path) -> None:
     cfg = load_stack(cfg_path)
     models = build_model_contexts(cfg)
@@ -151,12 +218,37 @@ def render_all(cfg_path: Path) -> None:
     default_model = by_id[cfg.gateway.litellm.default_model]
     embedding_model = by_id.get(cfg.gateway.litellm.embedding_model) if cfg.gateway.litellm.embedding_model else None
 
+    external_models = build_external_model_contexts(cfg)
+    ext_by_id = {m["id"]: m for m in external_models}
+    frontier_fallback_model = (
+        ext_by_id.get(cfg.gateway.litellm.frontier_fallback_model)
+        if cfg.gateway.litellm.frontier_fallback_model
+        else None
+    )
+
+    finetune_base_model = by_id.get(cfg.finetune.base_model) if cfg.finetune.enabled else None
+    finetune_pause_ids = _finetune_pause_model_ids(cfg, by_id)
+    finetune_pause_containers = [
+        f"{cfg.stack.name}-{by_id[mid]['service_name']}" for mid in finetune_pause_ids
+    ]
+    # device_ids scopes the finetune container to these physical GPUs, but
+    # like every other service in this stack, CUDA renumbers them from 0
+    # inside the container (see build_model_contexts' cuda_visible_devices) --
+    # gpu_control/gpu_wait.py and training/train.py's device_map both need
+    # the *local* indices, not the host ones.
+    finetune_local_gpu_indices = list(range(len(cfg.finetune.gpus)))
+
     ctx = {
         "cfg": cfg,
         "models": models,
         "default_model": default_model,
         "embedding_model": embedding_model,
         "ollama_models": cfg.ollama.models,
+        "external_models": external_models,
+        "frontier_fallback_model": frontier_fallback_model,
+        "finetune_base_model": finetune_base_model,
+        "finetune_pause_containers": finetune_pause_containers,
+        "finetune_local_gpu_indices": finetune_local_gpu_indices,
     }
 
     _warn_shared_gpus(cfg)

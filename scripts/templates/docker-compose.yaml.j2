@@ -24,10 +24,18 @@ services:
       # below; the nvidia runtime renumbers them 0..N-1 inside the container, so
       # CUDA_VISIBLE_DEVICES here must be container-local indices, not host ones.
       - CUDA_VISIBLE_DEVICES={{ m.cuda_visible_devices }}
+{% if m.lora_enabled %}
+      # Lets finetune's POST /v1/load_lora_adapter hot-load a finished run's
+      # adapter into this already-running server, no restart needed.
+      - VLLM_ALLOW_RUNTIME_LORA_UPDATING=1
+{% endif %}
     volumes:
       - ${MODELS_DIR:-./data/models}:/root/.cache/huggingface
 {% if m.chat_template_file %}
       - ./configs/chat_templates/{{ m.chat_template_file }}:/templates/{{ m.chat_template_file }}:ro
+{% endif %}
+{% if m.lora_enabled %}
+      - ./data/finetune/adapters:/adapters:ro
 {% endif %}
     command: {{ m.command | tojson }}
     shm_size: "2gb"
@@ -133,6 +141,10 @@ services:
       - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - STORE_MODEL_IN_DB=True
+{% if external_models and cfg.gateway.litellm.aws_credentials_mode == "env" %}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+{% endif %}
     command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "2"]
     volumes:
       - ./generated/litellm-config.yaml:/app/config.yaml:ro
@@ -161,6 +173,7 @@ services:
       - ./data/nginx/certs:/etc/nginx/certs:ro
       - ./data/nginx/htpasswd:/etc/nginx/htpasswd:ro
       - ./data/nginx/acme-challenge:/var/www/acme-challenge
+      - ./gateway/portal:/usr/share/nginx/portal:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -skf https://localhost/healthz || exit 1"]
       interval: 15s
@@ -368,5 +381,95 @@ services:
       retries: 10
       start_period: 30s
     networks: [llmstack]
+
+{% endif %}
+  # ===========================================================================
+  # LAYER 5 — FINE-TUNING
+  # ===========================================================================
+{% if cfg.finetune.enabled %}
+  finetune:
+    build:
+      context: ./finetune
+      dockerfile: Dockerfile
+    image: {{ cfg.stack.name }}/finetune:local
+    container_name: {{ cfg.stack.name }}-finetune
+    restart: unless-stopped
+    profiles: ["finetune"]
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
+      - HF_HUB_ENABLE_HF_TRANSFER=1
+      - BASE_MODEL_ID={{ cfg.finetune.base_model }}
+      - BASE_MODEL_HF_REPO={{ finetune_base_model.training_hf_repo }}
+      - BASE_MODEL_SERVICE_NAME={{ finetune_base_model.service_name }}
+      - PAUSE_MODEL_CONTAINERS={{ finetune_pause_containers | join(",") }}
+      - FINETUNE_LOCAL_GPU_INDICES={{ finetune_local_gpu_indices | map('string') | join(",") }}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - LITELLM_MODEL_PREFIX={{ cfg.finetune.auto_deploy.litellm_model_prefix }}
+      - AUTO_DEPLOY_ENABLED={{ "true" if cfg.finetune.auto_deploy.enabled else "false" }}
+      - MAX_CONCURRENT_JOBS={{ cfg.finetune.limits.max_concurrent_jobs }}
+      - MAX_UPLOAD_MB={{ cfg.finetune.limits.max_upload_mb }}
+    volumes:
+      - ${MODELS_DIR:-./data/models}:/root/.cache/huggingface
+      - {{ cfg.finetune.storage.datasets_dir }}:/data/datasets
+      - {{ cfg.finetune.storage.checkpoints_dir }}:/data/checkpoints
+      - {{ cfg.finetune.storage.adapters_dir }}:/data/adapters
+      - ./data/finetune/db:/data/db
+      # Lets the job runner stop/start the base model's (and any GPU-sharing
+      # model's) vLLM container around a training run to free GPU memory --
+      # see docs/SECURITY.md for the host-docker-control tradeoff this implies.
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: {{ cfg.finetune.gpus | map('string') | list | tojson }}
+              capabilities: ["gpu"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [llmstack]
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "3" }
+
+{% endif %}
+  # ===========================================================================
+  # LAYER 6 — PLATFORM CONSOLE
+  # ===========================================================================
+{% if cfg.console.enabled %}
+  console:
+    build:
+      context: ./console
+      dockerfile: Dockerfile
+    image: {{ cfg.stack.name }}/console:local
+    container_name: {{ cfg.stack.name }}-console
+    restart: unless-stopped
+    profiles: ["console"]
+    depends_on:
+      litellm:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - LITELLM_BASE_URL=http://litellm:4000
+      - PROMETHEUS_BASE_URL=http://prometheus:9090
+      - REFRESH_INTERVAL_S={{ cfg.console.refresh_interval_s }}
+    volumes:
+      - ./generated/litellm-config.yaml:/app/litellm-config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [llmstack]
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "3" }
 
 {% endif %}

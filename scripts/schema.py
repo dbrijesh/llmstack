@@ -96,12 +96,25 @@ class ModelOverrides(BaseModel):
         return v
 
 
+class ExternalModelPricing(BaseModel):
+    input_per_1m_tokens: float = 0.0
+    output_per_1m_tokens: float = 0.0
+
+    @field_validator("input_per_1m_tokens", "output_per_1m_tokens")
+    @classmethod
+    def _non_negative(cls, v: float) -> float:
+        if v < 0:
+            raise ValueError("pricing values must be >= 0")
+        return v
+
+
 class ModelEntry(BaseModel):
     id: str
     preset: str
     enabled: bool = True
     gpus: list[int] = Field(default_factory=list)
     overrides: ModelOverrides = Field(default_factory=ModelOverrides)
+    pricing: Optional[ExternalModelPricing] = None
 
     @field_validator("id")
     @classmethod
@@ -123,11 +136,41 @@ class ModelEntry(BaseModel):
         return v
 
 
+class ExternalModelEntry(BaseModel):
+    id: str
+    enabled: bool = False
+    provider: Literal["bedrock"] = "bedrock"
+    bedrock_model_id: str
+    region: str = "us-east-1"
+    context_window: int = 200000
+    pricing: ExternalModelPricing = Field(default_factory=ExternalModelPricing)
+
+    @field_validator("id")
+    @classmethod
+    def _id_is_dns_safe(cls, v: str) -> str:
+        if not v or not all(c.isalnum() or c in "-" for c in v) or v != v.lower():
+            raise ValueError(
+                f"external_models[].id '{v}' must be lowercase alphanumeric/dash only "
+                "(it becomes the LiteLLM model_name)"
+            )
+        return v
+
+
 class GatewayLitellm(BaseModel):
     budgets_enabled: bool = True
     cache: bool = True
     default_model: str
     embedding_model: Optional[str] = None
+    frontier_fallback_model: Optional[str] = None   # id of an enabled external_models[] entry
+    # "env" (default): litellm reads AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY from
+    # .env via docker-compose interpolation. "instance_role": those two env vars
+    # are omitted entirely so boto3 falls through to the EC2 instance metadata
+    # service / attached IAM role instead -- setting them to an EMPTY string
+    # (which docker-compose does if .env doesn't define them) makes botocore's
+    # environment credential provider "find" empty credentials and stop there,
+    # never reaching the instance-role fallback, so the two must be left unset
+    # rather than set-to-empty for this mode to work.
+    aws_credentials_mode: Literal["env", "instance_role"] = "env"
 
 
 class RateLimits(BaseModel):
@@ -162,6 +205,55 @@ class OllamaConfig(BaseModel):
     models: list[str] = Field(default_factory=list)
 
 
+class FinetuneStorage(BaseModel):
+    datasets_dir: str = "./data/finetune/datasets"
+    checkpoints_dir: str = "./data/finetune/checkpoints"
+    adapters_dir: str = "./data/finetune/adapters"
+
+
+class FinetuneLimits(BaseModel):
+    max_concurrent_jobs: int = 1
+    max_upload_mb: int = 200
+
+
+class FinetuneAutoDeploy(BaseModel):
+    enabled: bool = True
+    litellm_model_prefix: str = "ft-"
+
+
+class FinetuneConfig(BaseModel):
+    enabled: bool = False
+    base_model: Optional[str] = None          # must be the id of an enabled model
+    gpus: list[int] = Field(default_factory=list)
+    pause_models: list[str] = Field(default_factory=list)   # empty = auto-derive
+                                                              # (every enabled model
+                                                              # sharing a GPU with
+                                                              # finetune.gpus)
+    hf_token_env: str = "HF_TOKEN"            # fallback token; UI can override per-run
+    storage: FinetuneStorage = Field(default_factory=FinetuneStorage)
+    limits: FinetuneLimits = Field(default_factory=FinetuneLimits)
+    auto_deploy: FinetuneAutoDeploy = Field(default_factory=FinetuneAutoDeploy)
+
+    @field_validator("gpus")
+    @classmethod
+    def _gpus_non_negative(cls, v: list[int]) -> list[int]:
+        if any(g < 0 for g in v):
+            raise ValueError("finetune.gpus entries must be >= 0")
+        return v
+
+
+class ConsoleConfig(BaseModel):
+    enabled: bool = False
+    refresh_interval_s: int = 5
+
+    @field_validator("refresh_interval_s")
+    @classmethod
+    def _refresh_interval_positive(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("console.refresh_interval_s must be >= 1")
+        return v
+
+
 class CloudConfig(BaseModel):
     instance_type: Optional[str] = None   # provider-specific SKU/instance type; null = script picks a default
     gpu_count: int = 1
@@ -186,10 +278,13 @@ class StackConfig(BaseModel):
     stack: StackMeta = Field(default_factory=StackMeta)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
     models: list[ModelEntry] = Field(default_factory=list)
+    external_models: list[ExternalModelEntry] = Field(default_factory=list)
     gateway: GatewayConfig
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+    finetune: FinetuneConfig = Field(default_factory=FinetuneConfig)
+    console: ConsoleConfig = Field(default_factory=ConsoleConfig)
     deployment: DeploymentConfig = Field(default_factory=DeploymentConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
 
@@ -204,6 +299,34 @@ class StackConfig(BaseModel):
         dupes = {i for i in ids if ids.count(i) > 1}
         if dupes:
             raise ValueError(f"models[].id must be unique, duplicated: {sorted(dupes)}")
+        return self
+
+    @model_validator(mode="after")
+    def _unique_external_model_ids(self) -> "StackConfig":
+        ids = [m.id for m in self.external_models]
+        dupes = {i for i in ids if ids.count(i) > 1}
+        if dupes:
+            raise ValueError(f"external_models[].id must be unique, duplicated: {sorted(dupes)}")
+        local_ids = {m.id for m in self.models}
+        collisions = local_ids & set(ids)
+        if collisions:
+            raise ValueError(
+                f"external_models[].id collides with models[].id: {sorted(collisions)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _frontier_fallback_model_is_enabled(self) -> "StackConfig":
+        ffm = self.gateway.litellm.frontier_fallback_model
+        if ffm is None:
+            return self
+        enabled_ids = {m.id for m in self.external_models if m.enabled}
+        if ffm not in enabled_ids:
+            raise ValueError(
+                f"gateway.litellm.frontier_fallback_model '{ffm}' must be the id of an "
+                f"ENABLED external_models[] entry. Enabled external models: "
+                f"{sorted(enabled_ids) or '(none)'}"
+            )
         return self
 
     @model_validator(mode="after")
@@ -294,6 +417,43 @@ class StackConfig(BaseModel):
     def _ollama_requires_models_when_enabled(self) -> "StackConfig":
         if self.ollama.enabled and not self.ollama.models:
             raise ValueError("ollama.enabled is true but ollama.models is empty")
+        return self
+
+    @model_validator(mode="after")
+    def _finetune_base_model_valid(self) -> "StackConfig":
+        if not self.finetune.enabled:
+            return self
+        enabled_ids = {m.id for m in self.models if m.enabled}
+        if not self.finetune.base_model or self.finetune.base_model not in enabled_ids:
+            raise ValueError(
+                f"finetune.enabled is true but finetune.base_model "
+                f"'{self.finetune.base_model}' must be the id of an ENABLED model. "
+                f"Enabled models: {sorted(enabled_ids) or '(none)'}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _finetune_pause_models_valid(self) -> "StackConfig":
+        if not self.finetune.enabled:
+            return self
+        all_ids = {m.id for m in self.models}
+        unknown = [p for p in self.finetune.pause_models if p not in all_ids]
+        if unknown:
+            raise ValueError(f"finetune.pause_models references unknown model id(s): {unknown}")
+        return self
+
+    @model_validator(mode="after")
+    def _finetune_gpus_within_hardware(self) -> "StackConfig":
+        if not self.finetune.enabled:
+            return self
+        if isinstance(self.hardware.gpus, int):
+            max_allowed = self.hardware.gpus
+            for g in self.finetune.gpus:
+                if g >= max_allowed:
+                    raise ValueError(
+                        f"finetune.gpus requests GPU index {g} but "
+                        f"hardware.gpus={max_allowed} (valid indices: 0..{max_allowed - 1})"
+                    )
         return self
 
 

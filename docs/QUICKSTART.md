@@ -148,6 +148,125 @@ If `observability.grafana: true` (default), Grafana is at
 automatically (no manual import needed): LLM Usage, vLLM Inference,
 GPU/System, Container/Stack Health.
 
+## 10. Fine-tuning (optional)
+
+Self-serve LoRA fine-tuning is off by default (`finetune.enabled: false` in
+`stack.yaml`). To turn it on:
+
+1. In `stack.yaml`'s `finetune:` section, set `enabled: true` and check
+   `base_model` references an enabled `models[].id` you actually want to
+   fine-tune (ships pointing at `qwen3-4b`).
+2. `./llmstack validate && ./llmstack render` — same as any other config
+   change.
+3. `./llmstack build finetune` — this service is Dockerfile-built (frontend
+   npm build + Python/CUDA runtime image), not a prebuilt image pull, so it
+   needs an explicit build the first time and after any code change under
+   `finetune/`.
+4. `./llmstack up finetune` (or just `./llmstack up`, which brings up every
+   enabled profile including `finetune`).
+
+It's reachable at `https://<your-domain>/finetune/`. Read
+`docs/SECURITY.md`'s "Fine-tuning" section before enabling this on anything
+but a trusted, single-operator box — the service mounts the Docker socket to
+pause/resume the base model's GPU during a run.
+
+**How it works**: starting a run pauses the base model's vLLM container,
+waits for its GPU memory to actually free, runs a 4-bit QLoRA fine-tune as a
+subprocess (train/val data via JSONL upload or a Hugging Face dataset id),
+streams live loss charts over SSE, then resumes the base model and hot-loads
+the finished adapter into it (`POST /v1/load_lora_adapter`) and registers it
+in LiteLLM (`POST /model/new`) — no manual redeploy step. It shows up as
+`ft-<run-name>` in Open WebUI's model dropdown as soon as the run succeeds.
+While a run is training, the base model is unavailable for normal chat.
+
+**Data layout**: datasets/checkpoints/adapters live under
+`data/finetune/{datasets,checkpoints,adapters}/` (paths configurable via
+`finetune.storage` in `stack.yaml`), the job database at
+`data/finetune/db/finetune.sqlite3`. Unlike Grafana/Prometheus, this
+service's own Dockerfile doesn't set a non-root `USER`, so it runs as root
+inside the container and — unverified against a real fresh volume, flag this
+if you hit a permissions error — likely does not need the
+`chown data/<service>` step those two services require.
+
+**Not yet live-verified**: this feature has been built and unit/type-checked
+but not yet run end-to-end against a live GPU (see the repo's internal
+planning notes for the outstanding feasibility spike) — expect to debug real
+VRAM/timing issues the first time you actually kick off a run, the same way
+gotcha #13 in `CLAUDE.md` was a real tuning exercise for colocating models.
+
+## 11. AWS Bedrock frontier model (optional)
+
+LiteLLM can route to a real cloud model (e.g. Claude Sonnet via AWS Bedrock)
+alongside your self-hosted vLLM models — either as a manual choice, or
+automatically when a local model's `context_window_fallbacks`/`fallbacks`
+kick in (see "How it works" below). Off by default (`external_models[].enabled:
+false` in `stack.yaml`). To turn it on:
+
+1. In AWS's Bedrock console (the target account/region), request/accept model
+   access for the Anthropic model you want — this is a one-time, manual,
+   per-account step; the API returns an access-denied error until it's done.
+2. Add real credentials to `.env`: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
+   under the "AWS Bedrock" section. These are live, billable AWS credentials —
+   treat them with the same care as `LITELLM_MASTER_KEY` (see `docs/SECURITY.md`).
+3. In `stack.yaml`'s `external_models:` list, set `enabled: true` on the
+   `bedrock-claude-sonnet` entry (or add your own) and confirm `bedrock_model_id`
+   is the exact id your account/region actually has access to — it is **not**
+   validated against AWS at render time, only referenced by name.
+4. Optionally set `gateway.litellm.frontier_fallback_model` to that entry's
+   `id` — this makes every enabled local model automatically reroute to it
+   when a request's context overflows the local model's window, or when the
+   local backend errors. Leave it `null` to expose the Bedrock model without
+   any automatic routing (clients can still request it directly by id).
+5. `./llmstack validate && ./llmstack render && ./llmstack up` — same as any
+   other config change; LiteLLM itself needs a restart to pick up the new
+   `AWS_...` env vars (`--force-recreate --no-deps litellm`, see CLAUDE.md
+   gotcha #5 if you're not already re-upping the whole stack).
+
+**How it works**: this is LiteLLM's own `context_window_fallbacks`/`fallbacks`
+mechanism, not a custom router — it's declarative, not content-aware (it
+doesn't classify "this prompt needs a smarter model", only "this request is
+too big" or "the backend errored"). Real per-request cost accounting comes
+from `model_info.input_cost_per_token`/`output_cost_per_token`, set from
+`external_models[].pricing` — this is what lets the platform console (below)
+show a real $ figure for what you saved by not routing everything to the
+frontier model.
+
+**Not yet live-verified**: the Bedrock call itself and the fallback-trigger
+path need a real AWS account with model access granted — build/config was
+verified structurally (schema validation, rendered LiteLLM config, a local
+FastAPI smoke test against synthetic data), not against a live Bedrock
+endpoint.
+
+## 12. Platform console (optional)
+
+A read-only dashboard at `/console/` showing spend, cache hit rate, GPU
+utilization, gateway latency, per-model fleet stats, the actual configured
+routing/fallback policy, team budgets, and — when section 11's
+`frontier_fallback_model` is set — real dollars saved vs. always calling the
+frontier model. Off by default (`console.enabled: false`). To turn it on:
+
+1. In `stack.yaml`'s `console:` section, set `enabled: true`. `refresh_interval_s`
+   controls how often the frontend polls (default 5s).
+2. `./llmstack validate && ./llmstack render`.
+3. `./llmstack build console` — Dockerfile-built (frontend npm build + Python
+   runtime image), same as `finetune`, needs an explicit build the first time
+   and after any code change under `console/`.
+4. `./llmstack up console` (or `./llmstack up`, which brings up every enabled
+   profile including `console`).
+
+It's reachable at `https://<your-domain>/console/`. No fine-tuning-style
+Docker-socket mount here — this service only makes outbound HTTP calls to
+LiteLLM's admin API and Prometheus's query API, both already running as part
+of this stack. It holds `LITELLM_MASTER_KEY` server-side (never sent to the
+browser) to call LiteLLM's `/spend/logs`, `/model/info`, and `/team/list`
+endpoints — same trust level as the LiteLLM admin UI itself, see
+`docs/SECURITY.md`.
+
+Every number shown is derived from real data this stack already collects —
+LiteLLM's own spend logs/team budgets and Prometheus's GPU/latency metrics —
+none of it is simulated. If `frontier_fallback_model` isn't configured, the
+savings figures show `—`/`$0` rather than erroring.
+
 ## What's next
 
 - `docs/SIZING.md` — pick which models actually fit your hardware

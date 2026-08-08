@@ -35,12 +35,39 @@ models:
     # substantially faster than the dense model's measured ~16-17 tok/s
     # (gotcha #21) despite a similar/larger total weight footprint. No
     # Mamba-cache-block ceiling here (gotcha #13) since this is a standard
-    # MoE transformer, not Qwen3.6's hybrid Mamba/attention design. Values
-    # below are a first guess (slightly lower utilization than qwen3-6-27b's
-    # tuned 0.88, to account for this model's larger ~30.5GB FP8 weight
-    # footprint vs 27GB) — verify against startup logs and retune
-    # (gotcha #13's measure-and-adjust process) after first deploy.
-    overrides: { gpu_memory_utilization: 0.85, max_model_len: 32768, max_num_seqs: 128 }
+    # MoE transformer, not Qwen3.6's hybrid Mamba/attention design.
+    # gpu_memory_utilization history, tuning finetune's --enable-lora on this
+    # model (see scripts/render.py's --max-lora-rank/--max-loras comment for
+    # the fused-MoE LoRA root cause): 0.85 (pre-LoRA) -> 0.80 (first LoRA
+    # attempt, still at max_loras=4/rank=64) both OOM'd identically during
+    # create_lora_weights -- that value never actually mattered until
+    # max_loras/max_lora_rank were cut to 1/32 in render.py, since the
+    # fused-MoE LoRA buffer allocation happens during model load, before
+    # gpu_memory_utilization's KV-cache bookkeeping is ever consulted. Once
+    # cut to 1/32, 0.80 loaded clean past create_lora_weights but then failed
+    # a level later, in ordinary KV-cache sizing: "3.0 GiB KV cache is
+    # needed... available KV cache memory (1.04 GiB)" for one full 32768-
+    # token sequence. Raised to 0.88 to cover that ~1.96 GiB shortfall plus
+    # margin (leaves 0.06 for bge-m3, 0.94 combined nominal, under 1.0).
+    #
+    # 2026-08-07: finetune.base_model moved to qwen3-4b (see below), so
+    # render.py no longer puts --enable-lora on THIS model -- the fused-MoE
+    # LoRA buffer overhead above no longer applies here. Cut back down to
+    # 0.70 (well under the LoRA-free 0.85 preset default) and max_model_len/
+    # max_num_seqs trimmed too, purely to free real VRAM headroom for the
+    # newly-3-way-shared GPU (this model + bge-m3 + qwen3-4b, the last of
+    # which now needs LoRA buffer room of its own). This is a first-guess
+    # rebalance, NOT live-measured -- do the standard gotcha #13 measure-
+    # and-adjust pass (watch actual combined GPU usage, nudge fractions/
+    # max_num_seqs) on the next real deploy before trusting it under load.
+    overrides: { gpu_memory_utilization: 0.76, max_model_len: 16384, max_num_seqs: 64 }
+    # bumped 0.70 -> 0.76 2026-08-07 live on i-021c544946c6e61a9: 0.70 failed at
+    # startup with "1.5 GiB KV cache needed... available KV cache memory (0.82
+    # GiB)" after a clean 29.03 GiB weight load -- confirmed a real KV-cache
+    # sizing shortfall (gotcha #13), not a false-alarm slow-health-check
+    # (gotcha #25); RestartCount incremented and the crash was reproducible in
+    # logs. bge-m3 being disabled this deploy freed 0.06 of nominal headroom to
+    # redirect here; combined with qwen3-4b's 0.22 this is 0.98 nominal.
 
   - id: qwen3-6-27b
     preset: qwen/qwen3.6-27b
@@ -50,13 +77,52 @@ models:
 
   - id: qwen3-4b
     preset: qwen/qwen3-4b-instruct
-    enabled: false   # not wanted — dropped from this deployment; qwen3-6-27b + bge-m3 only
+    enabled: true    # re-enabled 2026-08-07 as the fine-tuning target (see finetune.base_model
+                      # below) — small (4B, ~8GB bf16 weights) on purpose: its preset has no
+                      # separate training_hf_repo, so it falls back to the same hf_repo
+                      # (Qwen/Qwen3-4B-Instruct-2507) already cached for serving -- no second
+                      # ~60GB checkpoint download like qwen3-coder-30b-a3b's QLoRA path needed
+                      # (that unquantized-bf16-download-saturates-disk theory is gotcha #28's
+                      # leading suspect for the host hang that killed the last training attempt).
+                      # A dense (non-MoE) model also avoids the fused-MoE LoRA weight-buffer
+                      # blowup documented in gotcha #26.
     gpus: [0]
-    overrides: { max_model_len: 8192, gpu_memory_utilization: 0.22, max_num_seqs: 64 }
+    overrides: { max_model_len: 8192, gpu_memory_utilization: 0.21, max_num_seqs: 32, extra_args: ["--enforce-eager"] }
+    # tuning history 2026-08-07 live on i-021c544946c6e61a9, coder alone measured
+    # 34805/46068 MiB used (~11.0GiB free) as the fixed baseline this shares against:
+    #   0.22, max_num_seqs 64, CUDA graphs on -> passed vLLM's own startup free-memory
+    #     check but OOM'd with a raw `torch.AcceleratorError: CUDA error: out of memory`
+    #     during CUDA graph capture (capture_end) -- vLLM's budget estimate doesn't
+    #     fully account for LoRA-kernel + graph-capture peak memory.
+    #   0.15, max_num_seqs 32, CUDA graphs on -> no more capture-time OOM, but now
+    #     `ValueError: No available memory for the cache blocks` -- weights alone
+    #     (~8GiB for this dense 4B bf16 model) ate nearly the whole 0.15 (6.9GiB)
+    #     budget, leaving nothing for KV cache.
+    #   0.19, max_num_seqs 32, --enforce-eager -> `--enforce-eager` skips CUDA graph
+    #     capture entirely, removing both the OOM class above and the VRAM graphs
+    #     themselves would have consumed. Got past both prior failure modes and hit
+    #     vLLM's normal friendly KV-cache-sizing error instead: "1.12 GiB KV cache is
+    #     needed... available KV cache memory (0.38 GiB)" for max_model_len=8192 --
+    #     ordinary gotcha #13 territory, ~0.75GiB short.
+    #   0.23, max_num_seqs 32, --enforce-eager -> overshot the OTHER ceiling: vLLM's
+    #     startup free-memory check now failed with exact numbers -- "Free memory on
+    #     device cuda:0 (9.98/44.39 GiB) on startup is less than desired GPU memory
+    #     utilization (0.23, 10.21 GiB)". Coder's real-time usage leaves only ~9.98GiB
+    #     free at this moment (fluctuates slightly run to run), so 0.23 (10.21GiB
+    #     nominal) doesn't fit.
+    #   0.21, max_num_seqs 32, --enforce-eager -> current: computed window from the two
+    #     data points above -- need >=0.207 (weights+min KV cache) and <=0.225 (current
+    #     free-memory ceiling), so 0.21 lands inside both with some margin either way.
+    #     Costs some per-token latency vs. captured graphs -- acceptable here since this
+    #     is the fine-tuning target, not the primary chat model. Retune (gotcha #13,
+    #     shrink max_model_len, or steal headroom from coder) if this still fails.
 
   - id: bge-m3
     preset: baai/bge-m3
-    enabled: true
+    enabled: false  # 2026-08-07: not being deployed this round (user request) — GPU-0
+                     # headroom this freed up was NOT reallocated to the other two
+                     # models sharing GPU 0; their overrides are still the 3-way-split
+                     # values from gotcha #29, now with slack instead of retuned upward.
     gpus: [0]
     # 0.06 * 48GB ~= 2.9GB — plenty for this ~1.1GB embedding model.
     overrides: { gpu_memory_utilization: 0.06 }
@@ -72,12 +138,45 @@ models:
     enabled: false
     gpus: [0]
 
+# -----------------------------------------------------------------------------
+# External (non-self-hosted) models, routed through LiteLLM via a cloud
+# provider API instead of a local vLLM container. Currently only `bedrock` is
+# supported. Disabled by default -- enabling requires AWS_ACCESS_KEY_ID /
+# AWS_SECRET_ACCESS_KEY in .env AND a one-time manual Bedrock model-access
+# grant for this model in the target AWS account/region (AWS console ->
+# Bedrock -> Model access). Verify `bedrock_model_id` is the exact id your
+# account/region actually has access to before enabling -- it is NOT
+# validated against AWS at render time, only referenced by name.
+# -----------------------------------------------------------------------------
+external_models:
+  - id: bedrock-claude-sonnet
+    enabled: true
+    provider: bedrock
+    bedrock_model_id: us.anthropic.claude-sonnet-4-5-20250929-v1:0   # cross-region inference profile id -- Claude Sonnet 4.5 rejects on-demand invocation via the bare foundation-model id ("Invocation of model ID ... with on-demand throughput isn't supported"), confirmed live 2026-08-03
+    region: us-east-1
+    context_window: 200000
+    pricing:
+      input_per_1m_tokens: 3.00
+      output_per_1m_tokens: 15.00
+
 gateway:
   litellm:
     budgets_enabled: true
     cache: true
     default_model: qwen3-coder-30b-a3b  # must be the id of an enabled model
-    embedding_model: bge-m3           # used by Open WebUI RAG; must be an enabled embeddings model
+    embedding_model: null              # bge-m3 disabled this round (see above) — Open WebUI
+                                        # RAG/embeddings unavailable until it's re-enabled
+    # When set (must reference an enabled external_models[].id), every enabled
+    # local model gets `context_window_fallbacks` (oversized requests reroute
+    # here) and `fallbacks` (backend errors reroute here) pointed at it. null
+    # = no fallback routing, local models fail/truncate on their own.
+    frontier_fallback_model: bedrock-claude-sonnet
+    # env: static AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY in .env, read via
+    # docker-compose interpolation. Switched from instance_role 2026-08-07 —
+    # provision.sh doesn't attach an IAM role, so instance_role had no working
+    # credential path; a scoped IAM user (bedrock:InvokeModel* only) was
+    # created instead and its keys put in .env.
+    aws_credentials_mode: env
   rate_limits:
     default_rpm: 60
     default_tpm: 200000
@@ -97,6 +196,57 @@ ui:
 ollama:
   enabled: false
   models: []                          # e.g. [phi4, "llama3.2:3b"]
+
+# -----------------------------------------------------------------------------
+# Self-serve LoRA fine-tuning UI (finetune/). Adds one extra container serving
+# a training job API + web UI at /finetune/. base_model must be an ENABLED
+# models[] id -- that model's vLLM container gets --enable-lora wired in
+# automatically (see render.py) so a finished adapter can be hot-loaded into
+# it without a restart. Training runs pause every model in pause_models (or,
+# if empty, every enabled model sharing a GPU with finetune.gpus, base model
+# included) for the duration of the run and resume them after, since a single
+# GPU can't comfortably run inference + training at once. See docs/SECURITY.md
+# for the /var/run/docker.sock tradeoff this container needs to do that.
+# -----------------------------------------------------------------------------
+finetune:
+  enabled: true
+  base_model: qwen3-4b                # must reference an enabled models[].id -- trains
+                                       # QLoRA (4-bit bnb) against the preset's
+                                       # training_hf_repo (falls back to hf_repo when unset,
+                                       # which it is here: Qwen/Qwen3-4B-Instruct-2507, the
+                                       # SAME repo already served, native bf16 -- no separate
+                                       # checkpoint download). Deploys the adapter into this
+                                       # same vLLM container afterward. Swapped from
+                                       # qwen3-coder-30b-a3b 2026-08-07 -- user wants a small
+                                       # model to train, and it sidesteps gotcha #28's leading
+                                       # suspect (a first-time ~60GB unquantized-checkpoint
+                                       # download wedging the host) since there's no second
+                                       # checkpoint to fetch at all.
+  gpus: [0]
+  pause_models: []                    # empty = auto-derive
+  hf_token_env: HF_TOKEN               # fallback token; the UI can override per-run
+  storage:
+    datasets_dir: ./data/finetune/datasets
+    checkpoints_dir: ./data/finetune/checkpoints
+    adapters_dir: ./data/finetune/adapters
+  limits:
+    max_concurrent_jobs: 1
+    max_upload_mb: 200
+  auto_deploy:
+    enabled: true
+    litellm_model_prefix: "ft-"
+
+# -----------------------------------------------------------------------------
+# Platform console (console/). Adds one extra container serving a read-only
+# usage/routing/cost dashboard at /console/ -- spend, cache hit rate, GPU
+# utilization, and (when gateway.litellm.frontier_fallback_model is set) real
+# $ saved vs. always calling the frontier model. Reads LiteLLM's admin API and
+# Prometheus; holds LITELLM_MASTER_KEY server-side, same trust level as the
+# LiteLLM admin UI itself -- see docs/SECURITY.md.
+# -----------------------------------------------------------------------------
+console:
+  enabled: true
+  refresh_interval_s: 5
 
 security:
   ip_allowlist: []                    # empty = allow all; e.g. ["10.0.0.0/8", "203.0.113.4/32"]

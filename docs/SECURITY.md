@@ -24,6 +24,8 @@ Everything nginx fronts is reachable only through it:
 | `/v1/*` | LiteLLM (OpenAI-compatible API) | LiteLLM virtual key (`Authorization: Bearer sk-...`) |
 | `/litellm-admin/*` | LiteLLM admin UI | LiteLLM master key |
 | `/grafana/*` | Grafana | Grafana login (+ optional edge Basic Auth, see below) |
+| `/finetune/*` | Fine-tuning job API + UI (if `finetune.enabled`) | none — trusted-operator-only, see "Fine-tuning" below |
+| `/console/*` | Platform console API + UI (if `console.enabled`) | none — trusted-operator-only, same posture as `/finetune/` and Grafana; the backend holds `LITELLM_MASTER_KEY` server-side, see "Platform console" below |
 | `/` | Open WebUI | Open WebUI's own account system |
 | `/healthz` | nginx itself | none (used by monitoring/load balancers) |
 
@@ -129,6 +131,64 @@ from `.env`). If you want a second layer at the edge (useful if you've set
 `security.grafana_basic_auth: true` in `stack.yaml` — `scripts/tls.sh`
 generates a random Basic Auth password on next `./llmstack up` and prints
 it once.
+
+## Fine-tuning (`finetune.enabled: true`)
+
+The `finetune` service mounts `/var/run/docker.sock` read-write into its own
+container so it can stop the base model's vLLM container before a training
+run (freeing GPU memory) and restart it afterward. **This is a real
+tradeoff**: docker.sock access is broadly equivalent to root on the host —
+anything with it can start, stop, or exec into any container, not just the
+ones this feature needs.
+
+Mitigations:
+
+- `finetune/app/gpu_control/docker_ctl.py` only ever targets container names
+  read from the `PAUSE_MODEL_CONTAINERS` env var, which is rendered by
+  `scripts/render.py` from `stack.yaml`'s `finetune.pause_models` (or
+  auto-derived from models sharing `finetune.gpus`) — never from a request
+  body, dataset content, or any other user-controlled input. There is no code
+  path that lets an API caller name an arbitrary container.
+- The `finetune` service is gated behind its own `finetune` Compose profile
+  and `stack.yaml`'s `finetune.enabled: false` default — it does not run,
+  and the socket is not mounted, unless explicitly turned on.
+- Like the fine-tuning UI itself, there is no additional auth layer beyond
+  whatever nginx-level protections you've already set (`security.ip_allowlist`,
+  edge rate limiting) — treat `/finetune/` as trusted-operator-only, the same
+  posture as Grafana and the LiteLLM admin UI. Do not expose it to untrusted
+  users; a compromised `/finetune/` API is a compromised host.
+
+If this tradeoff isn't acceptable for your environment, leave
+`finetune.enabled: false` (the default) — nothing about the rest of the stack
+depends on it.
+
+## Platform console (`console.enabled: true`)
+
+The `console` service holds `LITELLM_MASTER_KEY` server-side (mounted as an
+env var, never sent to the browser) so it can call LiteLLM's admin API
+(`/spend/logs`, `/model/info`, `/team/list`) to build the dashboard — the
+same trust level as the LiteLLM admin UI itself. Unlike `finetune`, it does
+**not** mount `/var/run/docker.sock` and makes no calls that create, delete,
+or modify anything — every request it makes upstream (to LiteLLM and to
+Prometheus) is read-only.
+
+Like `/finetune/`, there is no additional auth layer beyond whatever
+nginx-level protections you've already set (`security.ip_allowlist`, edge
+rate limiting) — treat `/console/` as trusted-operator-only. Anyone who can
+reach it can see spend data, team budgets, and the configured routing policy
+for every team on the proxy, so don't expose it to untrusted users.
+
+## AWS Bedrock (`external_models[].provider: bedrock`)
+
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` in `.env` (used when an
+`external_models[]` entry with `provider: bedrock` is enabled) are real,
+billable AWS credentials, not a stack-local secret — treat them with the
+same care as `LITELLM_MASTER_KEY`. Anything with access to `.env` can incur
+real AWS charges and call any Bedrock model those credentials have access
+to, not just the one configured in `stack.yaml`. Scope the IAM
+user/role behind these keys to `bedrock:InvokeModel`/`bedrock:InvokeModelWithResponseStream`
+on the specific model ARN(s) you intend to use, rather than granting broad
+Bedrock access.
 
 ## Data at rest
 

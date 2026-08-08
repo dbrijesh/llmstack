@@ -1,0 +1,85 @@
+/* Ported from llmstack-console (1).html's design system -- same palette,
+   fonts, and component look, wired to real data instead of that file's
+   setInterval/Math.random() simulation. */
+:root {
+  --ground: #111520;
+  --panel: #191f2c;
+  --panel2: #1f2635;
+  --hair: #28303f;
+  --hair2: #38425a;
+  --text: #c5cddb;
+  --hi: #eef2f9;
+  --muted: #727d97;
+  --green: #2e9e7e;
+  --red: #d6453c;
+  --amber: #e8a33d;
+  --violet: #8b7fe8;
+  --blue: #4a8fd4;
+  --cyan: #3fb8c4;
+  --d: "Space Grotesk", system-ui, sans-serif;
+  --m: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--d);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+a {
+  color: var(--blue);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+code {
+  font-family: var(--m);
+}
+
+.error-banner {
+  background: rgba(214, 69, 60, 0.1);
+  border-bottom: 1px solid var(--red);
+  color: #e8938c;
+  padding: 6px 16px;
+  font-family: var(--m);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.empty-state {
+  color: var(--muted);
+  text-align: center;
+  padding: 24px 0;
+  font-family: var(--m);
+  font-size: 10.5px;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 11px;
+}
