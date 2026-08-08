@@ -30,11 +30,26 @@ to hit it again next time unless it's patched (e.g. `env -u AWS_ACCESS_KEY_ID -u
 AWS_SECRET_ACCESS_KEY` around the script, or move the `.env` sourcing to skip those two
 vars specifically).
 
+**Update 2026-08-08: all pending local changes committed and pushed to
+`origin/qwen30b`** — commit `400cb2b` ("Add fine-tuning UI, platform console, and
+portal; fix SSE status-freeze and eval-chart bugs"), 94 files changed. Included: all
+16 tracked-file diffs described throughout this doc, the new `console/`, `finetune/`,
+and `gateway/portal/` app directories, and (per explicit user decision) `train.jsonl`/
+`validation.jsonl`, the datasets used to verify the fine-tuning pipeline this session.
+Excluded (per explicit user decision, left untracked on disk, not deleted): three
+stray root-level HTML drafts — `finetune-console.html`, `"llmstack-console (1).html"`,
+`platform-portal.html` (superseded by `finetune/app/static_console/index.html` and
+`gateway/portal/index.html`). `.gitignore` also gained missing
+`console/frontend/{node_modules,dist}/` build-artifact exclusions (mirroring the
+existing `finetune/frontend/` entries) before staging, to avoid accidentally
+committing a large generated tree. Confirmed pushed via `git log origin/qwen30b..HEAD`
+(empty) and `git push` output (`919773c..400cb2b qwen30b -> qwen30b`).
+
 **Before teardown, this session also fixed three real bugs in the fine-tuning UI**
 (found while investigating the user's report "steps shows 88/88 and run status is
 training and job history says finishing and I don't see the val loss graph points" on
-run `train-glassdoor-2`), all now committed to the local files (not yet git-committed —
-standing rule) and were live-verified working before the instance came down:
+run `train-glassdoor-2`), all now committed and pushed (see update above), and were
+live-verified working before the instance came down:
 1. **Event-name collision that froze the status display mid-run**:
    `finetune/app/training/train.py` emitted its own subprocess-completion signal as
    event type `"done"` — the same name `finetune/app/job_runner.py` uses for the *real*
@@ -139,19 +154,19 @@ curl -sk --cacert llm-stack-cert.pem -H "Authorization: Bearer $LITELLM_MASTER_K
   https://52.201.170.214/v1/chat/completions
 ```
 
-**Local-only changes synced to the instance this session but still not committed to
-git** (ask before committing — standing rule, see below): the entire local-only list
-from the 2026-08-07 fine-tuning-target swap (still applies, see git history further
-down) **plus**, new this session: `stack.yaml`'s `bge-m3.enabled: false`,
+**Update 2026-08-08: the `stack.yaml`/code side of this list is now committed and
+pushed** (see the top-of-file update note) — `bge-m3.enabled: false`,
 `gateway.litellm.embedding_model: null`, `gateway.litellm.aws_credentials_mode: env`,
 `qwen3-coder-30b-a3b`'s `gpu_memory_utilization: 0.76`, and `qwen3-4b`'s
 `gpu_memory_utilization: 0.21` / `max_num_seqs: 32` / `extra_args:
-["--enforce-eager"]`; `.env`'s `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (Bedrock)
-and regenerated `WEBUI_LITELLM_KEY` (`sk-CrKi4OQ8xBrE_QVIqGAPYA` — see gotcha #4, this
-is a fresh-Postgres regeneration, the old key in git history is dead). Also two IAM
-policy changes applied directly via AWS CLI (not tracked in this repo at all): the
-`bedrockpolicy` inline policy on IAM user `llm-stack-bedrock` now has the widened
-resource ARN + marketplace actions described above.
+["--enforce-eager"]` are all live in git as of commit `400cb2b`. **Still correctly
+un-tracked** (secrets, `.env` is gitignored by design, not an oversight): `.env`'s
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (Bedrock) and regenerated
+`WEBUI_LITELLM_KEY` (`sk-CrKi4OQ8xBrE_QVIqGAPYA` — see gotcha #4, this is a
+fresh-Postgres regeneration, the old key in git history is dead). Also two IAM policy
+changes applied directly via AWS CLI (not tracked in this repo at all, and not a git
+concern either way): the `bedrockpolicy` inline policy on IAM user `llm-stack-bedrock`
+now has the widened resource ARN + marketplace actions described above.
 
 **Loose ends carried over from the previous (torn-down) deployment, now resolved or
 superseded**: TLS cert regenerated for this IP (`llm-stack-cert.pem` local copy is
